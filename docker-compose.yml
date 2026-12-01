@@ -1,4 +1,18 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: fitmentor
+      POSTGRES_USER: fitmentor
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fitmentor-dev-password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fitmentor -d fitmentor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   redis:
     image: redis:7-alpine
     ports:
@@ -11,13 +25,14 @@ services:
     ports:
       - "3000:3000"
     environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://fitmentor:fitmentor-dev-password@postgres:5432/fitmentor}
       REDIS_URL: redis://redis:6379
       INGEST_URL: http://ws:8080
       PORT: "3000"
       POLAR_WEBHOOK_SECRET: ${POLAR_WEBHOOK_SECRET:-}
-      CORS_ORIGIN: ${CORS_ORIGIN:-https://fitmentor-7lx.pages.dev}
-      API_SHARED_SECRET: ${API_SHARED_SECRET:-}
-      APP_URL: ${APP_URL:-https://fitmentor-7lx.pages.dev}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://fitmentor-ey9.pages.dev}
+      API_SHARED_SECRET: ${API_SHARED_SECRET:-fitmentor-local-dev-shared-secret}
+      APP_URL: ${APP_URL:-https://fitmentor-ey9.pages.dev}
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}
@@ -27,7 +42,10 @@ services:
       POLAR_PRO_PRICE_ID: ${POLAR_PRO_PRICE_ID:-}
       PLANNER_URL: ${PLANNER_URL:-http://planner:8002}
     depends_on:
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
 
   ws:
     build:
@@ -38,6 +56,11 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       SUPERMEMORY_API_KEY: ${SUPERMEMORY_API_KEY:-}
+      API_SHARED_SECRET: ${API_SHARED_SECRET:-fitmentor-local-dev-shared-secret}
+      DATABASE_URL: ${DATABASE_URL:-postgres://fitmentor:fitmentor-dev-password@postgres:5432/fitmentor}
+    depends_on:
+      - redis
+      - postgres
 
   planner:
     build:
@@ -46,8 +69,9 @@ services:
     ports:
       - "8002:8002"
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgres://fitmentor:fitmentor@postgres:5432/fitmentor}
+      DATABASE_URL: ${DATABASE_URL:-postgres://fitmentor:fitmentor-dev-password@postgres:5432/fitmentor}
       REDIS_URL: redis://redis:6379
+      API_SHARED_SECRET: ${API_SHARED_SECRET:-fitmentor-local-dev-shared-secret}
       CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
       CF_API_TOKEN: ${CF_API_TOKEN:-}
       PORT: "8002"
@@ -62,4 +86,5 @@ services:
       - tbdata:/data
 
 volumes:
+  pgdata:
   tbdata:

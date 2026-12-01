@@ -1,6 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getCookie, setResponseHeader } from "@tanstack/react-start/server";
-import { getSession, createSession, deleteSession, renewSession, deleteRememberToken, extractSessionId, resolveSessionFromToken } from "@/utils/session";
+import {
+  getSession,
+  createSession,
+  deleteSession,
+  deleteRememberToken,
+  extractSessionId,
+  getRequestIp,
+  resolveSessionFromToken,
+} from "@/utils/session";
 import { getEnv } from "@/utils/env";
 import { useState, useEffect } from "react";
 
@@ -21,42 +29,34 @@ interface ProviderConfig {
   tokenUrl: string;
   subPrefix: string;
   emailFallback: string;
-  exchangeToken: (code: string, redirectUri: string, clientId: string, clientSecret: string) => Promise<{ accessToken: string; user: ProviderUser }>;
+  exchangeToken: (
+    code: string,
+    redirectUri: string,
+    clientId: string,
+    clientSecret: string,
+  ) => Promise<{ accessToken: string; user: ProviderUser }>;
   fetchUser: (accessToken: string) => Promise<ProviderUser>;
 }
 
 const SESSION_COOKIE = "fitmentor_session";
+const OAUTH_STATE_COOKIE = "fitmentor_oauth_state";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
 const COOKIE_FLAGS = `Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_MAX_AGE}`;
+const OAUTH_STATE_FLAGS = "Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600";
 
 function setSessionCookie(sid: string) {
   setResponseHeader("Set-Cookie", `${SESSION_COOKIE}=${sid}; ${COOKIE_FLAGS}`);
 }
 
 function clearSessionCookie() {
-  setResponseHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`);
+  setResponseHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+  );
 }
 
 function getAppUrl(): string {
   return getEnv("APP_URL") || "https://fitmentor-ey9.pages.dev";
-}
-
-function base64UrlDecode(str: string): string {
-  let base64 = str.replace(/-/g, "+").replace(/_/g, "/");
-  while (base64.length % 4) base64 += "=";
-  const bin = atob(base64);
-  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  return new TextDecoder().decode(bytes);
-}
-
-function decodeJwtPayload(token: string): Record<string, unknown> {
-  const parts = token.split(".");
-  if (parts.length < 2) return {};
-  try {
-    return JSON.parse(base64UrlDecode(parts[1])) as Record<string, unknown>;
-  } catch {
-    return {};
-  }
 }
 
 const providers: Record<Provider, ProviderConfig> = {
@@ -82,25 +82,32 @@ const providers: Record<Provider, ProviderConfig> = {
         }),
       });
       if (!res.ok) throw new Error(`token_exchange_failed:${res.status}:${await res.text()}`);
-      const data = (await res.json()) as { access_token?: string; id_token?: string };
-      if (!data.id_token) throw new Error("id_token_missing");
-      const claims = decodeJwtPayload(data.id_token);
+      const data = (await res.json()) as { access_token?: string };
+      if (!data.access_token) throw new Error("access_token_missing");
       return {
-        accessToken: data.access_token || "",
-        user: {
-          id: String(claims.sub || ""),
-          name: String(claims.name || claims.given_name || ""),
-          email: claims.email ? String(claims.email) : undefined,
-        },
+        accessToken: data.access_token,
+        user: { id: "", name: "" },
       } as { accessToken: string; user: ProviderUser };
     },
-    fetchUser: async () => {
-      return { id: "", name: "" };
+    fetchUser: async (accessToken) => {
+      const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) throw new Error(`userinfo_failed:${res.status}`);
+      const data = (await res.json()) as {
+        sub?: string;
+        name?: string;
+        email?: string;
+        email_verified?: boolean;
+      };
+      if (!data.sub || !data.email || data.email_verified !== true)
+        throw new Error("verified_google_email_required");
+      return { id: data.sub, name: data.name || data.email, email: data.email };
     },
   },
 };
 
-function buildAuthUrl(provider: Provider, mode?: string): string {
+function buildAuthUrl(provider: Provider, state: string): string {
   const cfg = providers[provider];
   const clientId = getEnv(cfg.clientIdEnv);
   const appUrl = getAppUrl();
@@ -113,29 +120,11 @@ function buildAuthUrl(provider: Provider, mode?: string): string {
   if (provider === "google") {
     url.searchParams.set("prompt", "select_account");
   }
-  if (mode) {
-    url.searchParams.set("state", mode);
-  }
+  url.searchParams.set("state", state);
   return url.toString();
 }
 
 const codec = (d: { code: string; state?: string }) => d;
-
-function getClientIp(): string {
-  try {
-    const key = Symbol.for("tanstack-start:event-storage");
-    const store = (globalThis as any)[key]?.getStore?.();
-    const event: any = store?.h3Event;
-    const headers = event?.req?.headers;
-    if (!headers) return "";
-    return headers["cf-connecting-ip"]
-      || (headers["x-forwarded-for"] as string)?.split(",")[0]?.trim()
-      || headers["x-real-ip"]
-      || "";
-  } catch {
-    return "";
-  }
-}
 
 function getApiKey(): string {
   return getEnv("API_SHARED_SECRET");
@@ -180,7 +169,7 @@ async function syncUser(sub: string, email: string, name: string): Promise<boole
   }
 }
 
-async function exchangeProviderCode(provider: Provider, code: string, state?: string) {
+async function exchangeProviderCode(provider: Provider, code: string, mode: string) {
   const cfg = providers[provider];
   const clientId = getEnv(cfg.clientIdEnv);
   const clientSecret = getEnv(cfg.clientSecretEnv);
@@ -194,8 +183,11 @@ async function exchangeProviderCode(provider: Provider, code: string, state?: st
     if (user.id && !exchange.user.id) exchange.user = user;
     if (user.email && !exchange.user.email) exchange.user.email = user.email;
     if (user.name && !exchange.user.name) exchange.user.name = user.name;
-  } catch (e: any) {
-    return { ok: false, error: e?.message || "token_exchange_failed" } as const;
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "token_exchange_failed",
+    } as const;
   }
 
   const { user } = exchange;
@@ -206,7 +198,8 @@ async function exchangeProviderCode(provider: Provider, code: string, state?: st
   const name = user.name || email;
 
   const userExists = await checkUserExists(sub);
-  const mode = state || "signin";
+  if (mode !== "signin" && mode !== "signup")
+    return { ok: false, error: "invalid_oauth_state" } as const;
 
   if (userExists && mode === "signup") {
     return { ok: false, error: "user_exists" } as const;
@@ -216,10 +209,11 @@ async function exchangeProviderCode(provider: Provider, code: string, state?: st
   }
 
   if (mode === "signup" && !userExists) {
-    await syncUser(sub, email, name);
+    if (!(await syncUser(sub, email, name)))
+      return { ok: false, error: "account_setup_failed" } as const;
   }
 
-  const ip = getClientIp();
+  const ip = getRequestIp();
   const sid = await createSession({
     sub,
     email,
@@ -241,19 +235,9 @@ async function exchangeProviderCode(provider: Provider, code: string, state?: st
 export const checkSession = createServerFn({ method: "GET" }).handler(async () => {
   const raw = getCookie(SESSION_COOKIE);
   if (raw) {
-    const ip = getClientIp();
+    const ip = getRequestIp();
     const session = await resolveSessionFromToken(raw, ip);
     if (session) return { ok: true } as const;
-    const sid = await extractSessionId(raw);
-    if (sid) {
-      const kvSession = await getSession(sid);
-      if (kvSession) return { ok: true } as const;
-      const newSid = await renewSession(sid);
-      if (newSid) {
-        setSessionCookie(newSid);
-        return { ok: true } as const;
-      }
-    }
   }
 
   return { ok: false } as const;
@@ -262,14 +246,8 @@ export const checkSession = createServerFn({ method: "GET" }).handler(async () =
 export const getCurrentUser = createServerFn({ method: "GET" }).handler(async () => {
   const raw = getCookie(SESSION_COOKIE);
   if (!raw) return null;
-  const ip = getClientIp();
-  const session = await resolveSessionFromToken(raw, ip);
-  if (session) return session;
-  const sid = await extractSessionId(raw);
-  if (!sid) return null;
-  const kvSession = await getSession(sid);
-  if (!kvSession) return null;
-  return { sub: kvSession.sub, email: kvSession.email };
+  const ip = getRequestIp();
+  return resolveSessionFromToken(raw, ip);
 });
 
 export function useAuth() {
@@ -282,11 +260,29 @@ export function useAuth() {
 
 export const getGoogleAuthUrl = createServerFn({ method: "GET" })
   .validator((d?: { mode?: string }) => d ?? {})
-  .handler(async (ctx) => buildAuthUrl("google", ctx.data.mode));
+  .handler(async (ctx) => {
+    const mode = ctx.data.mode === "signup" ? "signup" : "signin";
+    const state = `${mode}.${crypto.randomUUID()}`;
+    setResponseHeader("Set-Cookie", `${OAUTH_STATE_COOKIE}=${state}; ${OAUTH_STATE_FLAGS}`);
+    return buildAuthUrl("google", state);
+  });
 
 export const exchangeGoogleCode = createServerFn({ method: "POST" })
   .validator(codec)
-  .handler(async (ctx) => exchangeProviderCode("google", ctx.data.code, ctx.data.state));
+  .handler(async (ctx) => {
+    const cookie = getCookie(OAUTH_STATE_COOKIE);
+    if (!cookie || !ctx.data.state || cookie !== ctx.data.state)
+      return { ok: false, error: "invalid_oauth_state" } as const;
+    return exchangeProviderCode("google", ctx.data.code, cookie.split(".", 1)[0]);
+  });
+
+export const clearGoogleOAuthState = createServerFn({ method: "POST" }).handler(async () => {
+  setResponseHeader(
+    "Set-Cookie",
+    `${OAUTH_STATE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`,
+  );
+  return { ok: true } as const;
+});
 
 export function logout() {
   window.location.href = "/";

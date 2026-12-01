@@ -12,7 +12,7 @@ streamed over WebSockets. Ships as a **PWA** and a **native Android app**.
 [![Redis](https://img.shields.io/badge/Redis-FF4438?logo=redis&logoColor=white&style=flat-square)](https://redis.io/)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white&style=flat-square)](https://www.docker.com/)
 
-[**Live →**](https://fitmentor-7lx.pages.dev) · [**Architecture →**](docs/ARCHITECTURE.md)
+[**Live →**](https://fitmentor-ey9.pages.dev) · [**Architecture →**](docs/ARCHITECTURE.md)
 
 </div>
 
@@ -70,6 +70,14 @@ cd apps/api && cargo run                       # REST → api port
 | Doc | What's inside |
 |---|---|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Service topology, DB schemas, Redis structures, auth, REST spec, WebSocket protocol, payment & AI-coach flows |
+
+## 🚀 Production deployment
+
+The web app deploys to Cloudflare Pages from `apps/web/dist`. Configure `APP_URL`, `API_URL`, `WS_URL`, `API_SHARED_SECRET`, `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` as production environment values. Set `VITE_API_URL` during the web build so browser requests reach the API. Add `APP_URL/auth/google/callback` to the Google OAuth client’s authorized redirect URIs.
+
+The Rust API and Python daily planner run together on the `fitmentor-api` Fly app. The API reaches the planner at `http://127.0.0.1:8002`. Redis runs as a separate private Fly app; do not assign it a public IP. The websocket service is available at `fitmentor-ws`. Configure `DATABASE_URL`, `REDIS_URL`, and `API_SHARED_SECRET` on the backend apps before deploying.
+
+The Fly configurations are in `apps/api/fly.toml`, `apps/ws/fly.toml`, and `infra/redis/fly.toml`. The development Managed Postgres plan and Fly machines are billable; check Fly’s current pricing before enabling billing.
 
 ## 🗄️ Data layer
 

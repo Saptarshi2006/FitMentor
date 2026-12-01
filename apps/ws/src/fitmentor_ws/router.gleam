@@ -77,43 +77,48 @@ pub fn start() -> Result(Nil, Nil) {
             handler: ws_handler.handle_message,
           )
         }
-        ["v1", "ingest"] ->
-          mist.read_body(req, max_body_limit: 1_000_000)
-          |> result.map(handle_ingest)
-          |> result.lazy_unwrap(fn() { body_err })
+        ["v1", "ingest"] -> {
+          let api_key = case request.get_header(req, "x-api-key") {
+            Ok(value) -> value
+            Error(_) -> ""
+          }
+          case string.length(jwt.api_shared_secret()) > 0 && api_key == jwt.api_shared_secret() {
+            True ->
+              mist.read_body(req, max_body_limit: 1_000_000)
+              |> result.map(handle_ingest)
+              |> result.lazy_unwrap(fn() { body_err })
+            False -> response.new(401)
+              |> response.set_header("content-type", "application/json")
+              |> response.set_body(mist.Bytes(bytes_tree.from_string("{\"error\":\"unauthorized\"}")))
+          }
+        }
         ["v1", "community", "graphql"] ->
           case req.method {
             http.Options -> cors_preflight
             _ -> {
               // extract user_id: try Authorization JWT first, fall back to X-User-Id header (server-to-server)
-              let user_id = case request.get_header(req, "authorization") {
-                Ok(t) -> {
+              let api_key = case request.get_header(req, "x-api-key") {
+                Ok(k) -> k
+                Error(_) -> ""
+              }
+              let user_id = case string.length(jwt.api_shared_secret()) > 0 && api_key == jwt.api_shared_secret() {
+                True -> case request.get_header(req, "x-user-id") {
+                  Ok(uid) -> uid
+                  Error(_) -> ""
+                }
+                False -> case request.get_header(req, "authorization") {
+                  Ok(t) -> {
                   let token = case string.starts_with(t, "Bearer ") {
                     True -> string.drop_start(t, 7)
                     False -> t
                   }
-                  let api_key = case request.get_header(req, "x-api-key") {
-                    Ok(k) -> k
+                  case jwt.verify(token, jwt.jwks_url()) {
+                    Ok(uid) -> uid
                     Error(_) -> ""
-                  }
-                  case api_key == jwt.api_shared_secret() && string.length(api_key) > 0 {
-                    True -> {
-                      // server-to-server: trust X-User-Id
-                      case request.get_header(req, "x-user-id") {
-                        Ok(uid) -> uid
-                        Error(_) -> ""
-                      }
-                    }
-                    False -> {
-                      // client: verify JWT
-                      case jwt.verify(token, jwt.jwks_url()) {
-                        Ok(uid) -> uid
-                        Error(_) -> ""
-                      }
                     }
                   }
+                  Error(_) -> ""
                 }
-                Error(_) -> ""
               }
               case string.length(user_id) > 0 {
                 True ->

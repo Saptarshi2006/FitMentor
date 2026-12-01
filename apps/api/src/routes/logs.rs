@@ -1,4 +1,4 @@
-use axum::extract::{State, Query, Json as AxumJson};
+use axum::extract::{Json as AxumJson, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{NaiveDate, Utc};
@@ -70,7 +70,7 @@ pub async fn upsert_today(
 
     let log = sqlx::query_as::<_, DailyLog>(
         r#"INSERT INTO daily_logs (user_id, date, water, sleep, steps, protein_g, workout_done, weight_kg)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           VALUES ($1, $2, COALESCE($3, 0), COALESCE($4, 0), COALESCE($5, 0), COALESCE($6, 0), COALESCE($7, false), $8)
            ON CONFLICT (user_id, date) DO UPDATE SET
                water = COALESCE($3, daily_logs.water),
                sleep = COALESCE($4, daily_logs.sleep),
@@ -84,17 +84,20 @@ pub async fn upsert_today(
     )
     .bind(user.id)
     .bind(today)
-    .bind(input.water.unwrap_or(0))
-    .bind(input.sleep.unwrap_or(0.0))
-    .bind(input.steps.unwrap_or(0))
-    .bind(input.protein_g.unwrap_or(0.0))
-    .bind(input.workout_done.unwrap_or(false))
+    .bind(input.water)
+    .bind(input.sleep)
+    .bind(input.steps)
+    .bind(input.protein_g)
+    .bind(input.workout_done)
     .bind(input.weight_kg)
     .fetch_one(pool)
     .await?;
 
     state.cache.invalidate_today(&user.id.to_string()).await;
-    state.cache.delete(&format!("cache:today:{}", auth.user_id)).await;
+    state
+        .cache
+        .delete(&format!("cache:today:{}", auth.user_id))
+        .await;
 
     let response = serde_json::json!({ "data": { "log": log } });
     Ok((StatusCode::OK, AxumJson(response)).into_response())
@@ -146,7 +149,7 @@ pub async fn get_streak(
 
     let rows = sqlx::query_as::<_, DateRow>(
         r#"SELECT date FROM daily_logs
-           WHERE user_id = $1 AND workout_done = true
+           WHERE user_id = $1 AND (workout_done = true OR water >= 6 OR protein_g > 0)
            ORDER BY date DESC
            LIMIT 100"#,
     )
@@ -159,7 +162,7 @@ pub async fn get_streak(
     for row in &rows {
         if row.date == expected {
             streak += 1;
-            expected = expected - chrono::Duration::days(1);
+            expected -= chrono::Duration::days(1);
         } else {
             break;
         }

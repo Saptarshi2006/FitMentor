@@ -74,11 +74,7 @@ pub async fn list(
     let items = rows
         .into_iter()
         .map(|r| {
-            let msg_count = r
-                .messages
-                .as_array()
-                .map(|a| a.len() as i32)
-                .unwrap_or(0);
+            let msg_count = r.messages.as_array().map(|a| a.len() as i32).unwrap_or(0);
             SessionListItem {
                 id: r.id,
                 title: r.title,

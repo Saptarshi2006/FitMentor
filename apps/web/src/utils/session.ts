@@ -1,36 +1,81 @@
-const SESSION_TTL = 0; // no expiry
-const REMEMBER_TTL = 0; // no expiry
-const TOKEN_MAX_AGE = 0; // no expiry
+const SESSION_TTL = 60 * 60 * 24 * 7;
 const ENCRYPTION_IV_LENGTH = 12; // 96-bit IV for AES-GCM
+
+type CloudflareEnv = Record<string, unknown>;
+type RequestHeaders = Record<string, string | string[] | undefined>;
+type RuntimeEvent = {
+  context?: {
+    cloudflare?: { env?: CloudflareEnv };
+    env?: CloudflareEnv;
+    cf?: CloudflareEnv;
+  };
+  req?: {
+    headers?: RequestHeaders;
+    runtime?: { cloudflare?: { env?: CloudflareEnv } };
+  };
+};
+type EventStore<T> = { getStore?: () => T };
+type SessionKV = {
+  get: (key: string) => Promise<string | null>;
+  put: (key: string, value: string, options?: { expirationTtl?: number }) => Promise<void>;
+  delete: (key: string) => Promise<void>;
+};
+
+function getHeader(headers: RequestHeaders | undefined, name: string): string {
+  const value = headers?.[name];
+  if (Array.isArray(value)) return value[0] ?? "";
+  return value ?? "";
+}
 
 export function getCloudflareEnv(): Record<string, unknown> | null {
   // 1. Try globalThis.__cf_env first (set from env in server.ts, full bindings)
-  const fromGlobal = (globalThis as any).__cf_env;
+  const globals = globalThis as unknown as Record<PropertyKey, unknown>;
+  const fromGlobal = globals.__cf_env as CloudflareEnv | undefined;
   if (fromGlobal) return fromGlobal;
   // 2. Try TanStack Start ALS event storage
   try {
     const key = Symbol.for("tanstack-start:event-storage");
-    const store = (globalThis as any)[key]?.getStore?.();
-    const event: any = store?.h3Event;
+    const store = globals[key] as EventStore<{ h3Event?: RuntimeEvent }> | undefined;
+    const event = store?.getStore?.()?.h3Event;
     if (event?.context?.cloudflare?.env) return event.context.cloudflare.env;
     if (event?.context?.env) return event.context.env;
     if (event?.req?.runtime?.cloudflare?.env) return event.req.runtime.cloudflare.env;
-  } catch {}
+  } catch {
+    // Runtime bindings are unavailable outside a request context.
+  }
   // 3. Try Nitro event context directly
   try {
     const key = Symbol.for("nitro:event-context");
-    const store = (globalThis as any)[key]?.getStore?.();
-    const event: any = store?.event;
+    const store = globals[key] as EventStore<{ event?: RuntimeEvent }> | undefined;
+    const event = store?.getStore?.()?.event;
     if (event?.context?.cloudflare?.env) return event.context.cloudflare.env;
     if (event?.context?.cf) return event.context.cf;
-  } catch {}
+  } catch {
+    // Runtime bindings are unavailable outside a request context.
+  }
   return null;
 }
 
-export function getKV(): any | null {
+export function getRequestIp(): string {
+  try {
+    const key = Symbol.for("tanstack-start:event-storage");
+    const globals = globalThis as unknown as Record<PropertyKey, unknown>;
+    const store = globals[key] as EventStore<{ h3Event?: RuntimeEvent }> | undefined;
+    const headers = store?.getStore?.()?.h3Event?.req?.headers;
+    return (
+      getHeader(headers, "cf-connecting-ip") ||
+      getHeader(headers, "x-forwarded-for").split(",")[0]?.trim() ||
+      getHeader(headers, "x-real-ip")
+    );
+  } catch {
+    return "";
+  }
+}
+
+export function getKV(): SessionKV | null {
   const env = getCloudflareEnv();
   if (!env) return null;
-  return env.fitmentor_sessions ?? null;
+  return (env.fitmentor_sessions as SessionKV | undefined) ?? null;
 }
 
 function getSecret(): string {
@@ -46,7 +91,10 @@ function getSecret(): string {
 
 async function deriveEncryptionKey(secret: string): Promise<CryptoKey> {
   const keyMaterial = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
-  return crypto.subtle.importKey("raw", keyMaterial, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  return crypto.subtle.importKey("raw", keyMaterial, { name: "AES-GCM" }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
 }
 
 export async function deriveKey(sid: string): Promise<string> {
@@ -58,7 +106,9 @@ export async function deriveKey(sid: string): Promise<string> {
   }
   const data = new TextEncoder().encode(sid + secret);
   const hash = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(new Uint8Array(hash))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
 
 export interface SessionData {
@@ -88,24 +138,29 @@ function base64urlDecode(str: string): ArrayBuffer {
   return buf.buffer;
 }
 
-async function createSignedToken(sid: string, ip?: string, rememberToken?: string): Promise<string> {
-  try {
-    const secret = getSecret();
-    const payload = JSON.stringify({ sid, ip: ip || "", rememberToken: rememberToken || "", exp: Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60 });
-    const key = await deriveEncryptionKey(secret);
-    const iv = crypto.getRandomValues(new Uint8Array(ENCRYPTION_IV_LENGTH));
-    const encrypted = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv },
-      key,
-      new TextEncoder().encode(payload),
-    );
-    const combined = new Uint8Array(ENCRYPTION_IV_LENGTH + encrypted.byteLength);
-    combined.set(iv, 0);
-    combined.set(new Uint8Array(encrypted), ENCRYPTION_IV_LENGTH);
-    return base64urlEncode(combined.buffer);
-  } catch {
-    return sid;
-  }
+async function createSignedToken(
+  sid: string,
+  ip?: string,
+  rememberToken?: string,
+): Promise<string> {
+  const secret = getSecret();
+  const payload = JSON.stringify({
+    sid,
+    ip: ip || "",
+    rememberToken: rememberToken || "",
+    exp: Math.floor(Date.now() / 1000) + SESSION_TTL,
+  });
+  const key = await deriveEncryptionKey(secret);
+  const iv = crypto.getRandomValues(new Uint8Array(ENCRYPTION_IV_LENGTH));
+  const encrypted = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    new TextEncoder().encode(payload),
+  );
+  const combined = new Uint8Array(ENCRYPTION_IV_LENGTH + encrypted.byteLength);
+  combined.set(iv, 0);
+  combined.set(new Uint8Array(encrypted), ENCRYPTION_IV_LENGTH);
+  return base64urlEncode(combined.buffer);
 }
 
 export interface SignedTokenPayload {
@@ -119,15 +174,6 @@ async function verifySignedToken(token: string): Promise<SignedTokenPayload | nu
   try {
     const secret = getSecret();
 
-    // Old format (with dot separator — HMAC-signed base64 payload)
-    if (token.includes(".")) {
-      const dot = token.lastIndexOf(".");
-      const payloadB64 = token.slice(0, dot);
-      const payload = JSON.parse(new TextDecoder().decode(base64urlDecode(payloadB64)));
-      if (!payload.sid) return null;
-      return payload as SignedTokenPayload;
-    }
-
     // New format — AES-GCM encrypted
     const decoded = base64urlDecode(token);
     if (decoded.byteLength < ENCRYPTION_IV_LENGTH + 1) return null;
@@ -136,7 +182,12 @@ async function verifySignedToken(token: string): Promise<SignedTokenPayload | nu
     const key = await deriveEncryptionKey(secret);
     const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, encrypted);
     const payload = JSON.parse(new TextDecoder().decode(decrypted));
-    if (!payload.sid) return null;
+    if (
+      !payload.sid ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp <= Math.floor(Date.now() / 1000)
+    )
+      return null;
     return payload as SignedTokenPayload;
   } catch {
     return null;
@@ -147,20 +198,16 @@ async function verifySignedToken(token: string): Promise<SignedTokenPayload | nu
  * Extract session data from the signed token and look up in KV.
  * Verifies IP binding if present in token.
  */
-export async function resolveSessionFromToken(cookieValue: string, currentIp?: string): Promise<{ sub: string; email: string } | null> {
+export async function resolveSessionFromToken(
+  cookieValue: string,
+  currentIp?: string,
+): Promise<{ sub: string; email: string } | null> {
   if (!cookieValue) return null;
 
-  let sid: string | null = null;
-  let tokenIp: string | undefined;
-
-  if (cookieValue.startsWith("sess_")) {
-    sid = cookieValue; // legacy raw sid
-  } else {
-    const payload = await verifySignedToken(cookieValue);
-    if (!payload) return null;
-    sid = payload.sid;
-    tokenIp = payload.ip;
-  }
+  const payload = await verifySignedToken(cookieValue);
+  if (!payload) return null;
+  const sid = payload.sid;
+  const tokenIp = payload.ip;
 
   // IP binding check: if token has an IP, it must match the current request IP
   if (tokenIp && currentIp && tokenIp !== currentIp) {
@@ -183,7 +230,9 @@ export async function resolveSessionFromToken(cookieValue: string, currentIp?: s
       const data = JSON.parse(rawFallback);
       return { sub: data.sub, email: data.email };
     }
-  } catch {}
+  } catch {
+    // A KV outage should fail session resolution closed.
+  }
   return null;
 }
 
@@ -200,19 +249,37 @@ export async function extractSessionId(cookieValue: string): Promise<string | nu
 export async function createSession(data: SessionData & { ip?: string }): Promise<string | null> {
   const kv = getKV();
   if (!kv) return null;
+  try {
+    getSecret();
+  } catch {
+    return null;
+  }
   const sid = `sess_${crypto.randomUUID()}`;
   const rememberToken = `rem_${crypto.randomUUID()}`;
   try {
     const key = await deriveKey(sid);
-    await kv.put(key, JSON.stringify({ ...data, rememberToken, createdAt: Date.now() }));
-    await kv.put(`remember:${rememberToken}`, JSON.stringify({ sub: data.sub, email: data.email, name: data.name, provider: data.provider }));
+    await kv.put(key, JSON.stringify({ ...data, rememberToken, createdAt: Date.now() }), {
+      expirationTtl: SESSION_TTL,
+    });
+    await kv.put(
+      `remember:${rememberToken}`,
+      JSON.stringify({
+        sub: data.sub,
+        email: data.email,
+        name: data.name,
+        provider: data.provider,
+      }),
+      { expirationTtl: SESSION_TTL },
+    );
     return createSignedToken(sid, data.ip, rememberToken);
   } catch {
     return null;
   }
 }
 
-export async function getSession(sid: string): Promise<(SessionData & { rememberToken: string }) | null> {
+export async function getSession(
+  sid: string,
+): Promise<(SessionData & { rememberToken: string }) | null> {
   const kv = getKV();
   if (!kv) return null;
   try {
@@ -221,7 +288,13 @@ export async function getSession(sid: string): Promise<(SessionData & { remember
     const raw = await kv.get(key);
     if (raw) {
       const data = JSON.parse(raw);
-      return { sub: data.sub, email: data.email, name: data.name, provider: data.provider, rememberToken: data.rememberToken };
+      return {
+        sub: data.sub,
+        email: data.email,
+        name: data.name,
+        provider: data.provider,
+        rememberToken: data.rememberToken,
+      };
     }
     // Fallback: try raw sid as key (legacy sessions created when SESSION_SECRET was missing)
     const rawFallback = await kv.get(sid);
@@ -230,7 +303,13 @@ export async function getSession(sid: string): Promise<(SessionData & { remember
       // Migrate: re-store with hashed key so future lookups work
       await kv.put(key, rawFallback);
       await kv.delete(sid);
-      return { sub: data.sub, email: data.email, name: data.name, provider: data.provider, rememberToken: data.rememberToken };
+      return {
+        sub: data.sub,
+        email: data.email,
+        name: data.name,
+        provider: data.provider,
+        rememberToken: data.rememberToken,
+      };
     }
     return null;
   } catch {
@@ -268,6 +347,7 @@ export async function deleteSession(sid: string): Promise<void> {
     await kv.delete(key);
     await kv.delete(sid); // also delete legacy raw-key entry
   } catch {
+    // Deleting a session is best-effort during logout.
   }
 }
 
@@ -277,5 +357,6 @@ export async function deleteRememberToken(rememberToken: string): Promise<void> 
   try {
     await kv.delete(`remember:${rememberToken}`);
   } catch {
+    // Deleting a remember token is best-effort during logout.
   }
 }

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 #[derive(Clone)]
 pub struct CacheService {
     conn: Option<redis::aio::ConnectionManager>,
@@ -6,13 +8,24 @@ pub struct CacheService {
 impl CacheService {
     pub async fn new(redis_url: &str) -> Self {
         match redis::Client::open(redis_url) {
-            Ok(client) => match redis::aio::ConnectionManager::new(client).await {
-                Ok(conn) => Self { conn: Some(conn) },
-                Err(e) => {
-                    tracing::warn!("Redis connection failed, cache disabled: {}", e);
-                    Self { conn: None }
+            Ok(client) => {
+                match tokio::time::timeout(
+                    Duration::from_secs(8),
+                    redis::aio::ConnectionManager::new(client),
+                )
+                .await
+                {
+                    Ok(Ok(conn)) => Self { conn: Some(conn) },
+                    Ok(Err(e)) => {
+                        tracing::warn!("Redis connection failed, cache disabled: {}", e);
+                        Self { conn: None }
+                    }
+                    Err(_) => {
+                        tracing::warn!("Redis connection timed out, cache disabled");
+                        Self { conn: None }
+                    }
                 }
-            },
+            }
             Err(e) => {
                 tracing::warn!("Redis client creation failed, cache disabled: {}", e);
                 Self { conn: None }
@@ -26,11 +39,18 @@ impl CacheService {
 
     pub async fn get(&self, key: &str) -> Option<String> {
         let mut conn = self.get_conn()?;
-        redis::cmd("GET").arg(key).query_async(&mut conn).await.ok().flatten()
+        redis::cmd("GET")
+            .arg(key)
+            .query_async(&mut conn)
+            .await
+            .ok()
+            .flatten()
     }
 
     pub async fn set(&self, key: &str, value: &str, ttl_secs: u64) {
-        let Some(mut conn) = self.get_conn() else { return };
+        let Some(mut conn) = self.get_conn() else {
+            return;
+        };
         let _: Result<(), _> = redis::cmd("SETEX")
             .arg(key)
             .arg(ttl_secs)
@@ -40,7 +60,9 @@ impl CacheService {
     }
 
     pub async fn delete(&self, key: &str) {
-        let Some(mut conn) = self.get_conn() else { return };
+        let Some(mut conn) = self.get_conn() else {
+            return;
+        };
         let _: Result<(), _> = redis::cmd("DEL").arg(key).query_async(&mut conn).await;
     }
 

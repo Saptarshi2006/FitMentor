@@ -1,5 +1,6 @@
 import os
 import json
+import hmac
 import logging
 from datetime import date
 from typing import Any
@@ -353,6 +354,14 @@ class GenerateHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             self.wfile.write(b'{"error":"not found"}')
+            return
+
+        expected_key = os.environ.get("API_SHARED_SECRET", "")
+        provided_key = self.headers.get("X-Api-Key", "")
+        if not expected_key or not hmac.compare_digest(provided_key, expected_key):
+            self.send_response(401)
+            self.end_headers()
+            self.wfile.write(b'{"error":"unauthorized"}')
             return
 
         length = int(self.headers.get("Content-Length", 0))

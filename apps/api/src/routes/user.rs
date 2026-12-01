@@ -1,4 +1,4 @@
-use axum::extract::{State, Json as AxumJson};
+use axum::extract::{Json as AxumJson, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -22,7 +22,10 @@ pub async fn sync_user(
     headers: axum::http::HeaderMap,
     AxumJson(req): AxumJson<SyncUserRequest>,
 ) -> Result<AxumJson<serde_json::Value>, AppError> {
-    let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let api_key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if api_key.is_empty() || api_key != state.api_shared_secret {
         return Err(AppError::Unauthorized);
     }
@@ -46,7 +49,14 @@ pub async fn sync_user(
         "name": req.name,
         "iat": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),
     });
-    state.cache.set(&format!("session:{}", session_id), &session_data.to_string(), 604800).await;
+    state
+        .cache
+        .set(
+            &format!("session:{}", session_id),
+            &session_data.to_string(),
+            604800,
+        )
+        .await;
 
     Ok(AxumJson(serde_json::json!({
         "ok": true,
@@ -102,10 +112,7 @@ async fn upsert_user(pool: &sqlx::PgPool, cf_sub: &str, email: &str) -> Result<U
     .map_err(Into::into)
 }
 
-pub async fn get_me(
-    auth: AuthUser,
-    State(state): State<AppState>,
-) -> Result<Response, AppError> {
+pub async fn get_me(auth: AuthUser, State(state): State<AppState>) -> Result<Response, AppError> {
     let user = upsert_user(&state.pool, &auth.user_id, &auth.email).await?;
 
     let cache_key = format!("cache:user:{}", user.id);
@@ -144,8 +151,14 @@ pub async fn get_me(
         }
     });
 
-    state.cache.set(&cache_key, &response.to_string(), 300).await;
-    state.cache.delete(&format!("cache:user:{}", auth.user_id)).await;
+    state
+        .cache
+        .set(&cache_key, &response.to_string(), 300)
+        .await;
+    state
+        .cache
+        .delete(&format!("cache:user:{}", auth.user_id))
+        .await;
 
     Ok((StatusCode::OK, AxumJson(response)).into_response())
 }
@@ -155,7 +168,31 @@ pub async fn check_user_exists(
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
     let exists = get_user_by_cf_sub(&state.pool, &auth.user_id).await.is_ok();
-    Ok((StatusCode::OK, AxumJson(serde_json::json!({ "exists": exists }))).into_response())
+    Ok((
+        StatusCode::OK,
+        AxumJson(serde_json::json!({ "exists": exists })),
+    )
+        .into_response())
+}
+
+pub async fn get_subscription(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Response, AppError> {
+    let row = sqlx::query_as::<_, (String, String)>(
+        "SELECT s.tier, s.status FROM subscriptions s JOIN users u ON s.user_id = u.id WHERE u.cf_access_sub = $1 ORDER BY s.updated_at DESC LIMIT 1",
+    )
+    .bind(&auth.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let subscription =
+        row.map(|(tier, status)| serde_json::json!({ "tier": tier, "status": status }));
+    Ok((
+        StatusCode::OK,
+        AxumJson(serde_json::json!({ "data": { "subscription": subscription } })),
+    )
+        .into_response())
 }
 
 pub async fn update_profile(
@@ -173,12 +210,11 @@ pub async fn update_profile(
             .await?;
     }
 
-    let _ = sqlx::query(
-        "INSERT INTO profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
-    )
-    .bind(user.id)
-    .execute(&state.pool)
-    .await;
+    let _ =
+        sqlx::query("INSERT INTO profiles (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
+            .bind(user.id)
+            .execute(&state.pool)
+            .await;
 
     let profile = sqlx::query_as::<_, Profile>(
         r#"UPDATE profiles SET
@@ -204,27 +240,32 @@ pub async fn update_profile(
     .bind(&input.name)
     .bind(input.age)
     .bind(&input.gender)
-    .bind(input.height_cm.map(|v| v as i16))
-    .bind(input.weight_kg.map(|v| v as i16))
+    .bind(input.height_cm)
+    .bind(input.weight_kg)
     .bind(&input.goal)
     .bind(&input.place)
     .bind(&input.experience)
     .bind(&input.diet)
     .bind(input.days_per_week)
-    .bind(input.budget_per_day.map(|v| v as i16))
+    .bind(input.budget_per_day)
     .bind(&input.health_conditions)
     .fetch_one(&state.pool)
     .await?;
 
     state.cache.invalidate_user(&user.id.to_string()).await;
-    state.cache.delete(&format!("cache:user:{}", auth.user_id)).await;
+    state
+        .cache
+        .delete(&format!("cache:user:{}", auth.user_id))
+        .await;
 
     // Trigger daily-planner to generate plans for this user (fire-and-forget)
     let planner_url = state.planner_url.clone();
+    let api_shared_secret = state.api_shared_secret.clone();
     let user_id = auth.user_id.clone();
     tokio::spawn(async move {
         if let Err(e) = reqwest::Client::new()
             .post(format!("{}/generate", planner_url))
+            .header("x-api-key", api_shared_secret)
             .json(&serde_json::json!({ "user_id": user_id }))
             .timeout(std::time::Duration::from_secs(120))
             .send()
@@ -266,7 +307,10 @@ pub async fn update_protein_target(
     .await?;
 
     state.cache.invalidate_user(&user.id.to_string()).await;
-    state.cache.delete(&format!("cache:user:{}", auth.user_id)).await;
+    state
+        .cache
+        .delete(&format!("cache:user:{}", auth.user_id))
+        .await;
 
     let response = serde_json::json!({
         "data": {

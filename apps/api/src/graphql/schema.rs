@@ -7,6 +7,5 @@ use super::subscriptions::SubscriptionRoot;
 pub type AppSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
 pub fn create_schema() -> AppSchema {
-    Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
-        .finish()
+    Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish()
 }

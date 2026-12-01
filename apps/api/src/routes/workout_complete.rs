@@ -27,12 +27,10 @@ pub async fn complete(
     let pool = &state.pool;
     let today = Utc::now().date_naive();
 
-    let uuid: uuid::Uuid = sqlx::query_scalar(
-        "SELECT id FROM users WHERE cf_access_sub = $1",
-    )
-    .bind(&user_id)
-    .fetch_one(pool)
-    .await?;
+    let uuid: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
+        .bind(&user_id)
+        .fetch_one(pool)
+        .await?;
 
     sqlx::query(
         "INSERT INTO workout_completions (user_id, date, day_index, title)
@@ -57,12 +55,10 @@ pub async fn completions(
     let pool = &state.pool;
     let today = Utc::now().date_naive();
 
-    let uuid: uuid::Uuid = sqlx::query_scalar(
-        "SELECT id FROM users WHERE cf_access_sub = $1",
-    )
-    .bind(&user_id)
-    .fetch_one(pool)
-    .await?;
+    let uuid: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
+        .bind(&user_id)
+        .fetch_one(pool)
+        .await?;
 
     let rows = sqlx::query_as::<_, WorkoutCompletionItem>(
         "SELECT day_index, title FROM workout_completions

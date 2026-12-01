@@ -24,7 +24,10 @@ pub struct UpdateDailyLog {
     pub water: Option<i32>,
     pub sleep: Option<f32>,
     pub steps: Option<i32>,
+    #[serde(alias = "protein_g")]
     pub protein_g: Option<f32>,
+    #[serde(alias = "workout_done")]
     pub workout_done: Option<bool>,
+    #[serde(alias = "weight_kg")]
     pub weight_kg: Option<f32>,
 }

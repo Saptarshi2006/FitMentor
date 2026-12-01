@@ -8,7 +8,7 @@ pub struct Claims {
     pub email: String,
     pub exp: usize,
     pub iat: usize,
-    pub aud: Option<String>,
+    pub aud: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,7 +31,6 @@ struct Jwks {
 pub struct JwtValidator {
     team_domain: String,
     aud: String,
-    hmac_secret: String,
     cache: RwLock<Option<(Jwks, std::time::Instant)>>,
     client: reqwest::Client,
 }
@@ -43,17 +42,13 @@ impl JwtValidator {
         Self {
             team_domain,
             aud,
-            hmac_secret: std::env::var("JWT_SECRET").unwrap_or_default(),
             cache: RwLock::new(None),
             client: reqwest::Client::new(),
         }
     }
 
     async fn fetch_jwks(&self) -> Result<Jwks, String> {
-        let url = format!(
-            "https://{}/cdn-cgi/access/certs",
-            self.team_domain
-        );
+        let url = format!("https://{}/cdn-cgi/access/certs", self.team_domain);
         let resp = self
             .client
             .get(&url)
@@ -85,8 +80,8 @@ impl JwtValidator {
     }
 
     fn decode_jwt_header_kid(token: &str) -> Result<String, String> {
-        let header = decode_header(token)
-            .map_err(|e| format!("failed to decode JWT header: {e}"))?;
+        let header =
+            decode_header(token).map_err(|e| format!("failed to decode JWT header: {e}"))?;
         header
             .kid
             .ok_or_else(|| "JWT header missing kid".to_string())
@@ -113,10 +108,7 @@ impl JwtValidator {
 
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_audience(&[&self.aud]);
-        validation.set_issuer(&[format!(
-            "https://{}.cloudflareaccess.com",
-            self.team_domain
-        )]);
+        validation.set_issuer(&[format!("https://{}.cloudflareaccess.com", self.team_domain)]);
 
         let token_data = decode::<Claims>(token, &key, &validation)
             .map_err(|e| format!("JWT validation failed: {e}"))?;
@@ -124,21 +116,7 @@ impl JwtValidator {
         Ok(token_data.claims)
     }
 
-    fn validate_hmac(&self, token: &str) -> Result<Claims, String> {
-        let key = DecodingKey::from_secret(self.hmac_secret.as_bytes());
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.validate_exp = true;
-
-        let token_data = decode::<Claims>(token, &key, &validation)
-            .map_err(|e| format!("HMAC JWT validation failed: {e}"))?;
-
-        Ok(token_data.claims)
-    }
-
     pub async fn validate(&self, token: &str) -> Result<Claims, String> {
-        if let Ok(claims) = self.validate_hmac(token) {
-            return Ok(claims);
-        }
         self.validate_cloudflare_access(token).await
     }
 }

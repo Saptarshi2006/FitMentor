@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { exchangeGoogleCode } from "@/utils/oauth";
+import { clearGoogleOAuthState, exchangeGoogleCode } from "@/utils/oauth";
 
 export const Route = createFileRoute("/auth/google/callback")({
   head: () => ({ meta: [{ title: "Signing in — FitMentor" }] }),
@@ -27,7 +27,8 @@ function GoogleCallback() {
       return;
     }
     const state = params.get("state") || "";
-    exchangeGoogleCode({ data: { code, state } }).then((result) => {
+    exchangeGoogleCode({ data: { code, state } }).then(async (result) => {
+      await clearGoogleOAuthState();
       if (result.ok) {
         // New user → go to onboarding; existing user → go to dashboard
         if (result.userExists === false) {

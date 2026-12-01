@@ -3,6 +3,7 @@ const KEY = "fitmentor.habits.v1";
 
 export type { DailyLog } from "@fitmentor/shared";
 import type { DailyLog } from "@fitmentor/shared";
+import { syncDailyLog } from "@/services/sync";
 
 export function todayKey() {
   return new Date().toISOString().slice(0, 10);
@@ -17,11 +18,23 @@ export function loadLogs(): Record<string, DailyLog> {
   }
 }
 
-export function saveLog(log: DailyLog) {
+export function saveLog(log: DailyLog, persistToServer = true) {
   const all = loadLogs();
   all[log.date] = log;
   localStorage.setItem(KEY, JSON.stringify(all));
   window.dispatchEvent(new Event("fitmentor:logs"));
+  if (persistToServer) {
+    void syncDailyLog({
+      data: {
+        water: log.water,
+        sleep: log.sleep,
+        steps: log.steps,
+        proteinG: log.proteinG,
+        workoutDone: log.workoutDone,
+        weightKg: log.weightKg,
+      },
+    });
+  }
 }
 
 export function ensureToday(): DailyLog {
@@ -57,9 +70,7 @@ export function last7(): DailyLog[] {
     const dt = new Date(d);
     dt.setDate(d.getDate() - i);
     const k = dt.toISOString().slice(0, 10);
-    out.push(
-      logs[k] ?? { date: k, water: 0, sleep: 0, steps: 0, proteinG: 0, workoutDone: false },
-    );
+    out.push(logs[k] ?? { date: k, water: 0, sleep: 0, steps: 0, proteinG: 0, workoutDone: false });
   }
   return out;
 }

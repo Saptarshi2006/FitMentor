@@ -42,6 +42,7 @@ pub async fn consume_coach_logs(
     pool: &sqlx::PgPool,
     conn: &mut ConnectionManager,
     ingest_url: String,
+    api_shared_secret: String,
 ) {
     loop {
         let result: Option<Vec<Vec<String>>> = redis::cmd("XREADGROUP")
@@ -64,15 +65,8 @@ pub async fn consume_coach_logs(
                 let entries_str = &stream_data.get(1).cloned().unwrap_or_default();
                 for entry in entries_str.chunks(3) {
                     if let Some(payload) = entry.get(1) {
-                        if let Ok(event) =
-                            serde_json::from_str::<CoachLogEvent>(payload)
-                        {
-                            process_coach_log(
-                                pool,
-                                &event,
-                                &ingest_url,
-                            )
-                            .await;
+                        if let Ok(event) = serde_json::from_str::<CoachLogEvent>(payload) {
+                            process_coach_log(pool, &event, &ingest_url, &api_shared_secret).await;
                             if let Some(id) = entry.first() {
                                 let _: Option<()> = redis::cmd("XACK")
                                     .arg(COACH_LOGS_STREAM)
@@ -94,6 +88,7 @@ async fn process_coach_log(
     pool: &sqlx::PgPool,
     event: &CoachLogEvent,
     ingest_url: &str,
+    api_shared_secret: &str,
 ) {
     let messages = &event.messages;
     let _ = sqlx::query(
@@ -109,10 +104,7 @@ async fn process_coach_log(
 
     if let Some(sid) = &event.session_id {
         if !sid.is_empty() {
-            let mut msgs = messages
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut msgs = messages.as_array().cloned().unwrap_or_default();
             msgs.push(serde_json::json!({
                 "role": "assistant",
                 "content": event.reply,
@@ -132,9 +124,11 @@ async fn process_coach_log(
     let content = format!("User: {}\nCoach: {}", event.user_message, event.reply);
     let ct = event.container_tag.clone();
     let t = event.tier.clone();
+    let api_shared_secret = api_shared_secret.to_string();
     tokio::spawn(async move {
         let _ = reqwest::Client::new()
             .post(format!("{}/v1/ingest", iu))
+            .header("x-api-key", api_shared_secret)
             .json(&serde_json::json!({
                 "container_tag": ct,
                 "content": content,

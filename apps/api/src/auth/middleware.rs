@@ -1,8 +1,8 @@
-use axum::extract::FromRequestParts;
-use axum::http::request::Parts;
 use super::jwt::Claims;
 use crate::error::AppError;
 use crate::AppState;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
 
 #[derive(Debug, Clone)]
 pub struct AuthUser {

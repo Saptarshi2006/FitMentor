@@ -18,14 +18,20 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/health", axum::routing::get(health::health))
         // User & Profile
         .route("/v1/user/me", axum::routing::get(user::get_me))
-        .route("/v1/user/exists", axum::routing::get(user::check_user_exists))
+        .route(
+            "/v1/user/exists",
+            axum::routing::get(user::check_user_exists),
+        )
+        .route(
+            "/v1/user/subscription",
+            axum::routing::get(user::get_subscription),
+        )
         .route("/v1/user/sync", axum::routing::post(user::sync_user))
         .route("/v1/user/profile", axum::routing::put(user::update_profile))
         .route(
             "/v1/user/profile/protein-target",
             axum::routing::put(user::update_protein_target),
         )
-
         // Daily Logs
         .route("/v1/logs/today", axum::routing::get(logs::get_today))
         .route("/v1/logs/today", axum::routing::put(logs::upsert_today))
@@ -42,16 +48,40 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/coach/log", axum::routing::post(coach_log::log))
         // AI Plans (daily cached)
-        .route("/v1/meal/today", axum::routing::get(ai_plans::get_meal_plan).put(ai_plans::upsert_meal_plan))
-        .route("/v1/workout/today", axum::routing::get(ai_plans::get_workout_plan).put(ai_plans::upsert_workout_plan))
+        .route(
+            "/v1/meal/today",
+            axum::routing::get(ai_plans::get_meal_plan).put(ai_plans::upsert_meal_plan),
+        )
+        .route(
+            "/v1/workout/today",
+            axum::routing::get(ai_plans::get_workout_plan).put(ai_plans::upsert_workout_plan),
+        )
         // AI Tools advice (daily cached)
-        .route("/v1/tools/bmi-advice", axum::routing::get(ai_plans::get_bmi_advice).put(ai_plans::upsert_bmi_advice))
-        .route("/v1/tools/sleep-advice", axum::routing::get(ai_plans::get_sleep_advice).put(ai_plans::upsert_sleep_advice))
-        .route("/v1/tools/injury-advice", axum::routing::get(ai_plans::get_injury_advice).put(ai_plans::upsert_injury_advice))
-        .route("/v1/tools/form-advice", axum::routing::get(ai_plans::get_form_advice).put(ai_plans::upsert_form_advice))
+        .route(
+            "/v1/tools/bmi-advice",
+            axum::routing::get(ai_plans::get_bmi_advice).put(ai_plans::upsert_bmi_advice),
+        )
+        .route(
+            "/v1/tools/sleep-advice",
+            axum::routing::get(ai_plans::get_sleep_advice).put(ai_plans::upsert_sleep_advice),
+        )
+        .route(
+            "/v1/tools/injury-advice",
+            axum::routing::get(ai_plans::get_injury_advice).put(ai_plans::upsert_injury_advice),
+        )
+        .route(
+            "/v1/tools/form-advice",
+            axum::routing::get(ai_plans::get_form_advice).put(ai_plans::upsert_form_advice),
+        )
         // Workout completions
-        .route("/v1/workout/complete", axum::routing::post(workout_complete::complete))
-        .route("/v1/workout/completions", axum::routing::get(workout_complete::completions))
+        .route(
+            "/v1/workout/complete",
+            axum::routing::post(workout_complete::complete),
+        )
+        .route(
+            "/v1/workout/completions",
+            axum::routing::get(workout_complete::completions),
+        )
         // Payments (Epic 7)
         .route(
             "/v1/subscriptions/checkout",
@@ -62,5 +92,8 @@ pub fn routes() -> Router<AppState> {
             axum::routing::post(payments::webhook_handler),
         )
         // Internal (server-to-server, behind API shared secret)
-        .route("/v1/internal/quota/check-and-consume", axum::routing::post(internal::check_and_consume))
+        .route(
+            "/v1/internal/quota/check-and-consume",
+            axum::routing::post(internal::check_and_consume),
+        )
 }

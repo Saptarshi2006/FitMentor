@@ -101,11 +101,14 @@ impl MutationRoot {
         gql_ctx.cache.invalidate_user(&user.id.to_string()).await;
 
         // Trigger daily-planner (fire-and-forget)
-        let planner_url = std::env::var("PLANNER_URL").unwrap_or_else(|_| "http://planner:8002".into());
+        let planner_url =
+            std::env::var("PLANNER_URL").unwrap_or_else(|_| "http://planner:8002".into());
+        let api_shared_secret = std::env::var("API_SHARED_SECRET").unwrap_or_default();
         let user_id = auth.user_id.clone();
         tokio::spawn(async move {
             let _ = reqwest::Client::new()
                 .post(format!("{}/generate", planner_url))
+                .header("x-api-key", api_shared_secret)
                 .json(&serde_json::json!({ "user_id": user_id }))
                 .timeout(std::time::Duration::from_secs(120))
                 .send()
@@ -253,8 +256,12 @@ impl MutationRoot {
         let today = Utc::now().date_naive();
 
         let valid_tables = [
-            "meal_plans", "workout_plans", "bmi_advice",
-            "sleep_advice", "injury_advice", "form_advice",
+            "meal_plans",
+            "workout_plans",
+            "bmi_advice",
+            "sleep_advice",
+            "injury_advice",
+            "form_advice",
         ];
         if !valid_tables.contains(&table.as_str()) {
             return Err(async_graphql::Error::new("Invalid table name"));
@@ -278,9 +285,9 @@ impl MutationRoot {
         .execute(pool)
         .await?;
 
-        let row = sqlx::query_as::<_, PlanRow>(
-            &format!("SELECT id, user_id, date, plan FROM {table} WHERE user_id = $1 AND date = $2"),
-        )
+        let row = sqlx::query_as::<_, PlanRow>(&format!(
+            "SELECT id, user_id, date, plan FROM {table} WHERE user_id = $1 AND date = $2"
+        ))
         .bind(&auth.user_id)
         .bind(today)
         .fetch_one(pool)
@@ -384,7 +391,10 @@ impl MutationRoot {
     }
 }
 
-async fn get_user_id(pool: &sqlx::PgPool, cf_sub: &str) -> async_graphql::Result<crate::models::user::User> {
+async fn get_user_id(
+    pool: &sqlx::PgPool,
+    cf_sub: &str,
+) -> async_graphql::Result<crate::models::user::User> {
     sqlx::query_as::<_, crate::models::user::User>(
         r#"SELECT id, cf_access_sub, email, name, created_at, updated_at
            FROM users WHERE cf_access_sub = $1"#,

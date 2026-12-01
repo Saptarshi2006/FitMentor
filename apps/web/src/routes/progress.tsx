@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Flame, TrendingUp, Weight, Crosshair, FileText } from "lucide-react";
 import { toast } from "sonner";
 import { jsPDF } from "jspdf";
+import { fetchRecentLogs } from "@/services/sync";
 
 export const Route = createFileRoute("/progress")({
   head: () => ({ meta: [{ title: "Progress — FitMentor" }] }),
@@ -154,7 +155,15 @@ function ProgressPage() {
   const { profile } = useProfile();
 
   useEffect(() => {
-    setLogs(last7());
+    const today = new Date().toISOString().slice(0, 10);
+    const from = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    fetchRecentLogs({ data: { from, to: today } })
+      .then((serverLogs) => {
+        for (const log of serverLogs) saveLog(log, false);
+        setLogs(last7());
+        setStreak(computeStreak());
+      })
+      .catch(() => setLogs(last7()));
     setStreak(computeStreak());
   }, []);
 

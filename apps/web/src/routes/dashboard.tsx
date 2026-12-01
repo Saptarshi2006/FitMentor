@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Flame, Dumbbell, Apple, TrendingUp, Sparkles, ChevronRight } from "lucide-react";
 import { loadProfile, saveProfile, calcTargets, GOAL_LABEL, type Profile } from "@/utils/profile";
-import { ensureToday, computeStreak, type DailyLog } from "@/utils/habits";
+import { ensureToday, computeStreak, saveLog, type DailyLog } from "@/utils/habits";
 import { generateWorkoutPlan } from "@/utils/workouts";
 import { getClient } from "@/lib/graphql/client";
 import { ME_QUERY } from "@/lib/graphql/queries";
@@ -10,6 +10,7 @@ import { DashboardLayout } from "@/components/DashboardLayout";
 import { DailyHabits } from "@/components/dashboard/DailyHabits";
 import { CoachChat } from "@/components/dashboard/CoachChat";
 import { ProfileSummary } from "@/components/dashboard/ProfileSummary";
+import { fetchTodayLog } from "@/services/sync";
 
 export const Route = createFileRoute("/dashboard")({
   head: () => ({ meta: [{ title: "Dashboard — FitMentor" }] }),
@@ -21,48 +22,52 @@ function DashboardPage() {
   const [log, setLog] = useState<DailyLog | null>(null);
   const [streak, setStreak] = useState(0);
 
-useEffect(() => {
-  const init = async () => {
-    let p = loadProfile();
-    if (!p) {
-      try {
-        const client = getClient();
-        const data = await client.request<{ me: { profile: Profile | null } }>(ME_QUERY);
-        const profile = data.me?.profile;
-        if (profile && profile.name) {
-          saveProfile(profile);
-          p = profile;
-        } else {
+  useEffect(() => {
+    const init = async () => {
+      let p = loadProfile();
+      if (!p) {
+        try {
+          const client = getClient();
+          const data = await client.request<{ me: { profile: Profile | null } }>(ME_QUERY);
+          const profile = data.me?.profile;
+          if (profile && profile.name) {
+            saveProfile(profile);
+            p = profile;
+          } else {
+            window.location.href = "/onboarding";
+            return;
+          }
+        } catch {
           window.location.href = "/onboarding";
           return;
         }
-      } catch {
-        window.location.href = "/onboarding";
-        return;
       }
-    }
-    setProfile(p);
-    setLog(ensureToday());
-    setStreak(computeStreak());
-  };
-  init();
-  const onChange = () => {
-    setProfile(loadProfile());
-    setLog(ensureToday());
-    setStreak(computeStreak());
-  };
-  window.addEventListener("fitmentor:logs", onChange);
-  window.addEventListener("fitmentor:profile", onChange);
-  return () => {
-    window.removeEventListener("fitmentor:logs", onChange);
-    window.removeEventListener("fitmentor:profile", onChange);
-  };
-}, []);
+      setProfile(p);
+      const serverLog = await fetchTodayLog();
+      if (serverLog) saveLog(serverLog, false);
+      setLog(serverLog ?? ensureToday());
+      setStreak(computeStreak());
+    };
+    init();
+    const onChange = () => {
+      setProfile(loadProfile());
+      setLog(ensureToday());
+      setStreak(computeStreak());
+    };
+    window.addEventListener("fitmentor:logs", onChange);
+    window.addEventListener("fitmentor:profile", onChange);
+    return () => {
+      window.removeEventListener("fitmentor:logs", onChange);
+      window.removeEventListener("fitmentor:profile", onChange);
+    };
+  }, []);
 
   if (!profile || !log) {
     return (
       <DashboardLayout>
-        <div className="flex h-[60vh] items-center justify-center text-muted-foreground">Loading…</div>
+        <div className="flex h-[60vh] items-center justify-center text-muted-foreground">
+          Loading…
+        </div>
       </DashboardLayout>
     );
   }
@@ -120,10 +125,30 @@ useEffect(() => {
 
       {/* Quick actions */}
       <div className="mx-5 mt-6 grid grid-cols-2 gap-3">
-        <QuickAction to="/workouts" icon={<Dumbbell className="h-5 w-5" />} label="Workouts" sub="Your plan" />
-        <QuickAction to="/nutrition" icon={<Apple className="h-5 w-5" />} label="Nutrition" sub="Meal plans" />
-        <QuickAction to="/coach" icon={<Sparkles className="h-5 w-5" />} label="AI Coach" sub="Ask anything" />
-        <QuickAction to="/progress" icon={<TrendingUp className="h-5 w-5" />} label="Progress" sub="Your stats" />
+        <QuickAction
+          to="/workouts"
+          icon={<Dumbbell className="h-5 w-5" />}
+          label="Workouts"
+          sub="Your plan"
+        />
+        <QuickAction
+          to="/nutrition"
+          icon={<Apple className="h-5 w-5" />}
+          label="Nutrition"
+          sub="Meal plans"
+        />
+        <QuickAction
+          to="/coach"
+          icon={<Sparkles className="h-5 w-5" />}
+          label="AI Coach"
+          sub="Ask anything"
+        />
+        <QuickAction
+          to="/progress"
+          icon={<TrendingUp className="h-5 w-5" />}
+          label="Progress"
+          sub="Your stats"
+        />
       </div>
 
       {/* Main dashboard grid */}
@@ -146,7 +171,15 @@ useEffect(() => {
   );
 }
 
-function StatCard({ label, value, highlight }: { label: string; value: number; highlight?: boolean }) {
+function StatCard({
+  label,
+  value,
+  highlight,
+}: {
+  label: string;
+  value: number;
+  highlight?: boolean;
+}) {
   return (
     <div
       className={`flex flex-col justify-between rounded-2xl border p-3 backdrop-blur-xl ${
@@ -161,7 +194,17 @@ function StatCard({ label, value, highlight }: { label: string; value: number; h
   );
 }
 
-function QuickAction({ to, icon, label, sub }: { to: string; icon: React.ReactNode; label: string; sub: string }) {
+function QuickAction({
+  to,
+  icon,
+  label,
+  sub,
+}: {
+  to: string;
+  icon: React.ReactNode;
+  label: string;
+  sub: string;
+}) {
   return (
     <Link
       to={to}

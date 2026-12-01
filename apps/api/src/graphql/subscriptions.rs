@@ -8,16 +8,11 @@ pub struct SubscriptionRoot;
 
 #[Subscription]
 impl SubscriptionRoot {
-    async fn log_updated(
-        &self,
-    ) -> Pin<Box<dyn Stream<Item = GqlDailyLog> + Send>> {
+    async fn log_updated(&self) -> Pin<Box<dyn Stream<Item = GqlDailyLog> + Send>> {
         Box::pin(futures::stream::empty())
     }
 
-    async fn plan_updated(
-        &self,
-        table: String,
-    ) -> Pin<Box<dyn Stream<Item = GqlAiPlan> + Send>> {
+    async fn plan_updated(&self, table: String) -> Pin<Box<dyn Stream<Item = GqlAiPlan> + Send>> {
         let _ = table;
         Box::pin(futures::stream::empty())
     }

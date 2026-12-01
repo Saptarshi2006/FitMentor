@@ -1,4 +1,6 @@
 use axum::{extract::State, http::HeaderMap, Json};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -50,7 +52,7 @@ pub async fn checkout(
         .bearer_auth(&state.polar_access_token)
         .json(&serde_json::json!({
             "products": [product_id],
-            "success_url": "https://fitmentor-ey9.pages.dev/profile?checkout=success",
+            "success_url": format!("{}/profile?checkout=success", state.app_url.trim_end_matches('/')),
             "metadata": {
                 "user_id": user_id,
                 "tier": req.tier,
@@ -63,20 +65,21 @@ pub async fn checkout(
     if !resp.status().is_success() {
         let body = resp.text().await.unwrap_or_default();
         tracing::error!("Polar checkout failed: {body}");
-        return Err(crate::error::AppError::BadRequest(
-            format!("Polar checkout failed: {body}"),
-        ));
+        return Err(crate::error::AppError::BadRequest(format!(
+            "Polar checkout failed: {body}"
+        )));
     }
 
-    let data: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| crate::error::AppError::Internal(anyhow::anyhow!("Failed to parse Polar response: {e}")))?;
+    let data: serde_json::Value = resp.json().await.map_err(|e| {
+        crate::error::AppError::Internal(anyhow::anyhow!("Failed to parse Polar response: {e}"))
+    })?;
 
     let checkout_url = data["url"]
         .as_str()
         .or_else(|| data["checkout_url"].as_str())
-        .ok_or_else(|| crate::error::AppError::Internal(anyhow::anyhow!("No checkout URL in Polar response")))?;
+        .ok_or_else(|| {
+            crate::error::AppError::Internal(anyhow::anyhow!("No checkout URL in Polar response"))
+        })?;
 
     Ok(Json(CheckoutResponse {
         checkout_url: checkout_url.to_string(),
@@ -85,12 +88,6 @@ pub async fn checkout(
 
 // --- Webhook ---
 
-#[derive(Debug, Deserialize)]
-pub struct PolarWebhook {
-    pub r#type: String,
-    pub data: serde_json::Value,
-}
-
 /// POST /v1/webhooks/polar — Handle Polar.sh webhook events.
 pub async fn webhook_handler(
     State(state): State<AppState>,
@@ -98,22 +95,39 @@ pub async fn webhook_handler(
     body: axum::body::Bytes,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let secret = &state.polar_webhook_secret;
-    if !secret.is_empty() {
-        let signature = headers
-            .get("polar-signature")
-            .and_then(|v| v.to_str().ok())
-            .ok_or(crate::error::AppError::Unauthorized)?;
+    if secret.is_empty() {
+        return Err(crate::error::AppError::Unauthorized);
+    }
+    let webhook_id = headers
+        .get("webhook-id")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(AppError::Unauthorized)?;
+    let timestamp = headers
+        .get("webhook-timestamp")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(AppError::Unauthorized)?;
+    let signature = headers
+        .get("webhook-signature")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(AppError::Unauthorized)?;
+    let timestamp_seconds = timestamp
+        .parse::<i64>()
+        .map_err(|_| AppError::Unauthorized)?;
+    if chrono::Utc::now().timestamp().abs_diff(timestamp_seconds) > 300 {
+        return Err(AppError::Unauthorized);
+    }
+    if !verify_polar_signature(secret, webhook_id, timestamp, &body, signature) {
+        return Err(AppError::Unauthorized);
+    }
 
-        let mut mac =
-            HmacSha256::new_from_slice(secret.as_bytes())
-                .map_err(|e| crate::error::AppError::Internal(e.into()))?;
-        mac.update(&body);
-        let expected = hex::encode(mac.finalize().into_bytes());
-
-        let provided = signature.trim_start_matches("sha256=");
-        if !constant_time_eq(provided, &expected) {
-            return Err(crate::error::AppError::Unauthorized);
-        }
+    let already_received: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM polar_webhook_events WHERE webhook_id = $1)",
+    )
+    .bind(webhook_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if already_received {
+        return Ok(Json(serde_json::json!({ "received": true })));
     }
 
     let payload: serde_json::Value = serde_json::from_slice(&body)
@@ -144,7 +158,51 @@ pub async fn webhook_handler(
         }
     }
 
+    sqlx::query("INSERT INTO polar_webhook_events (webhook_id) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(webhook_id)
+        .execute(&state.pool)
+        .await?;
+
     Ok(Json(serde_json::json!({ "received": true })))
+}
+
+fn verify_polar_signature(
+    secret: &str,
+    webhook_id: &str,
+    timestamp: &str,
+    body: &[u8],
+    header: &str,
+) -> bool {
+    let mut keys = vec![secret.as_bytes().to_vec()];
+    if let Some(encoded_key) = secret.strip_prefix("whsec_") {
+        if let Ok(decoded_key) = BASE64.decode(encoded_key) {
+            keys.push(decoded_key);
+        }
+    }
+    let signed = [
+        webhook_id.as_bytes(),
+        b".",
+        timestamp.as_bytes(),
+        b".",
+        body,
+    ]
+    .concat();
+    header
+        .split_whitespace()
+        .filter_map(|part| part.strip_prefix("v1,"))
+        .any(|provided| {
+            let Ok(provided_bytes) = BASE64.decode(provided) else {
+                return false;
+            };
+            keys.iter().any(|key| {
+                let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
+                    return false;
+                };
+                mac.update(&signed);
+                let expected = mac.finalize().into_bytes();
+                constant_time_eq_bytes(&provided_bytes, expected.as_slice())
+            })
+        })
 }
 
 async fn process_subscription_event(
@@ -162,7 +220,9 @@ async fn process_subscription_event(
     let cancel_at_period_end = data["cancel_at_period_end"].as_bool().unwrap_or(false);
 
     // Determine tier from product ID
-    let tier = if product_id == state.polar_premium_product_id || price_id == state.polar_premium_price_id {
+    let tier = if product_id == state.polar_premium_product_id
+        || price_id == state.polar_premium_price_id
+    {
         "premium"
     } else if product_id == state.polar_pro_product_id || price_id == state.polar_pro_price_id {
         "pro"
@@ -171,98 +231,108 @@ async fn process_subscription_event(
     };
 
     // Extract user_id from metadata
-    let user_id_str = data["metadata"]["user_id"]
-        .as_str()
-        .unwrap_or("");
+    let user_id_str = data["metadata"]["user_id"].as_str().unwrap_or("");
 
     if user_id_str.is_empty() {
         let email = data["user_email"].as_str().unwrap_or("");
         if !email.is_empty() {
-            let user_uuid: Option<uuid::Uuid> = sqlx::query_scalar(
-                "SELECT id FROM users WHERE email = $1",
-            )
-            .bind(email)
-            .fetch_optional(&state.pool)
-            .await?;
+            let user_uuid: Option<uuid::Uuid> =
+                sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+                    .bind(email)
+                    .fetch_optional(&state.pool)
+                    .await?;
             if let Some(uuid) = user_uuid {
-                upsert_subscription(state, uuid, polar_sub_id, product_id, price_id, tier, status, current_period_start, current_period_end, cancel_at_period_end).await?;
+                upsert_subscription(
+                    state,
+                    SubscriptionRecord {
+                        user_id: uuid,
+                        polar_sub_id,
+                        product_id,
+                        price_id,
+                        tier,
+                        status,
+                        current_period_start,
+                        current_period_end,
+                        cancel_at_period_end,
+                    },
+                )
+                .await?;
                 return Ok(());
             }
         }
     } else {
-        let user_uuid: Option<uuid::Uuid> = sqlx::query_scalar(
-            "SELECT id FROM users WHERE cf_access_sub = $1",
-        )
-        .bind(user_id_str)
-        .fetch_optional(&state.pool)
-        .await?;
+        let user_uuid: Option<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
+                .bind(user_id_str)
+                .fetch_optional(&state.pool)
+                .await?;
         if let Some(uuid) = user_uuid {
-            upsert_subscription(state, uuid, polar_sub_id, product_id, price_id, tier, status, current_period_start, current_period_end, cancel_at_period_end).await?;
+            upsert_subscription(
+                state,
+                SubscriptionRecord {
+                    user_id: uuid,
+                    polar_sub_id,
+                    product_id,
+                    price_id,
+                    tier,
+                    status,
+                    current_period_start,
+                    current_period_end,
+                    cancel_at_period_end,
+                },
+            )
+            .await?;
         }
     }
 
     Ok(())
 }
 
+struct SubscriptionRecord<'a> {
+    user_id: uuid::Uuid,
+    polar_sub_id: &'a str,
+    product_id: &'a str,
+    price_id: &'a str,
+    tier: &'a str,
+    status: &'a str,
+    current_period_start: &'a str,
+    current_period_end: &'a str,
+    cancel_at_period_end: bool,
+}
+
 async fn upsert_subscription(
     state: &AppState,
-    user_id: uuid::Uuid,
-    polar_sub_id: &str,
-    product_id: &str,
-    price_id: &str,
-    tier: &str,
-    status: &str,
-    current_period_start: &str,
-    current_period_end: &str,
-    cancel_at_period_end: bool,
+    subscription: SubscriptionRecord<'_>,
 ) -> Result<(), AppError> {
     let pool = &state.pool;
-    let existing = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1)",
+    sqlx::query(
+        "INSERT INTO subscriptions
+            (user_id, polar_sub_id, polar_product_id, polar_price_id, tier, status,
+             current_period_start, current_period_end, cancel_at_period_end)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9)
+         ON CONFLICT (polar_sub_id) DO UPDATE SET
+            user_id = EXCLUDED.user_id,
+            polar_sub_id = EXCLUDED.polar_sub_id,
+            polar_product_id = EXCLUDED.polar_product_id,
+            polar_price_id = EXCLUDED.polar_price_id,
+            tier = EXCLUDED.tier,
+            status = EXCLUDED.status,
+            current_period_start = EXCLUDED.current_period_start,
+            current_period_end = EXCLUDED.current_period_end,
+            cancel_at_period_end = EXCLUDED.cancel_at_period_end,
+            updated_at = now()",
     )
-    .bind(user_id)
-    .fetch_one(pool)
+    .bind(subscription.user_id)
+    .bind(subscription.polar_sub_id)
+    .bind(subscription.product_id)
+    .bind(subscription.price_id)
+    .bind(subscription.tier)
+    .bind(subscription.status)
+    .bind(subscription.current_period_start)
+    .bind(subscription.current_period_end)
+    .bind(subscription.cancel_at_period_end)
+    .execute(pool)
     .await?;
-
-    if existing {
-        sqlx::query(
-            "UPDATE subscriptions SET
-                polar_sub_id = $2, polar_product_id = $3, polar_price_id = $4,
-                tier = $5, status = $6,
-                current_period_start = $7::timestamptz, current_period_end = $8::timestamptz,
-                cancel_at_period_end = $9, updated_at = now()
-             WHERE user_id = $1",
-        )
-        .bind(user_id)
-        .bind(polar_sub_id)
-        .bind(product_id)
-        .bind(price_id)
-        .bind(tier)
-        .bind(status)
-        .bind(current_period_start)
-        .bind(current_period_end)
-        .bind(cancel_at_period_end)
-        .execute(pool)
-        .await?;
-    } else {
-        sqlx::query(
-            "INSERT INTO subscriptions
-                (user_id, polar_sub_id, polar_product_id, polar_price_id, tier, status,
-                 current_period_start, current_period_end, cancel_at_period_end)
-             VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9)",
-        )
-        .bind(user_id)
-        .bind(polar_sub_id)
-        .bind(product_id)
-        .bind(price_id)
-        .bind(tier)
-        .bind(status)
-        .bind(current_period_start)
-        .bind(current_period_end)
-        .bind(cancel_at_period_end)
-        .execute(pool)
-        .await?;
-    }
 
     Ok(())
 }
@@ -324,15 +394,12 @@ async fn update_subscription_period(
     Ok(())
 }
 
-/// Constant-time string comparison to avoid timing attacks.
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
+fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
     let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
+    for (x, y) in a.iter().zip(b) {
         diff |= x ^ y;
     }
     diff == 0

@@ -16,7 +16,10 @@ pub struct QueryRoot;
 #[Object]
 impl QueryRoot {
     /// Get the current authenticated user with their profile
-    async fn me(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<GqlUserWithProfile> {
+    async fn me(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<GqlUserWithProfile> {
         let gql_ctx = ctx.data::<GqlContext>()?;
         let auth = gql_ctx.require_user()?;
         let pool = gql_ctx.pool_for_user();
@@ -99,7 +102,10 @@ impl QueryRoot {
     }
 
     /// Get today's daily log
-    async fn today_log(&self, ctx: &async_graphql::Context<'_>) -> async_graphql::Result<Option<GqlDailyLog>> {
+    async fn today_log(
+        &self,
+        ctx: &async_graphql::Context<'_>,
+    ) -> async_graphql::Result<Option<GqlDailyLog>> {
         let gql_ctx = ctx.data::<GqlContext>()?;
         let auth = gql_ctx.require_user()?;
         let pool = gql_ctx.pool_for_user();
@@ -200,7 +206,7 @@ impl QueryRoot {
         for row in &rows {
             if row.date == expected {
                 current += 1;
-                expected = expected - chrono::Duration::days(1);
+                expected -= chrono::Duration::days(1);
             } else {
                 break;
             }
@@ -225,8 +231,12 @@ impl QueryRoot {
 
         // Validate table name to prevent SQL injection
         let valid_tables = [
-            "meal_plans", "workout_plans", "bmi_advice",
-            "sleep_advice", "injury_advice", "form_advice",
+            "meal_plans",
+            "workout_plans",
+            "bmi_advice",
+            "sleep_advice",
+            "injury_advice",
+            "form_advice",
         ];
         if !valid_tables.contains(&table.as_str()) {
             return Err(async_graphql::Error::new("Invalid table name"));
@@ -240,9 +250,9 @@ impl QueryRoot {
             plan: serde_json::Value,
         }
 
-        let row = sqlx::query_as::<_, PlanRow>(
-            &format!("SELECT id, user_id, date, plan FROM {table} WHERE user_id = $1 AND date = $2"),
-        )
+        let row = sqlx::query_as::<_, PlanRow>(&format!(
+            "SELECT id, user_id, date, plan FROM {table} WHERE user_id = $1 AND date = $2"
+        ))
         .bind(&auth.user_id)
         .bind(today)
         .fetch_optional(pool)
@@ -283,11 +293,7 @@ impl QueryRoot {
         Ok(rows
             .into_iter()
             .map(|r| {
-                let message_count = r
-                    .messages
-                    .as_array()
-                    .map(|a| a.len() as i32)
-                    .unwrap_or(0);
+                let message_count = r.messages.as_array().map(|a| a.len() as i32).unwrap_or(0);
                 GqlSessionListItem {
                     id: r.id,
                     title: r.title,
@@ -333,7 +339,10 @@ impl QueryRoot {
     }
 }
 
-async fn get_user_id(pool: &sqlx::PgPool, cf_sub: &str) -> async_graphql::Result<crate::models::user::User> {
+async fn get_user_id(
+    pool: &sqlx::PgPool,
+    cf_sub: &str,
+) -> async_graphql::Result<crate::models::user::User> {
     sqlx::query_as::<_, crate::models::user::User>(
         r#"SELECT id, cf_access_sub, email, name, created_at, updated_at
            FROM users WHERE cf_access_sub = $1"#,

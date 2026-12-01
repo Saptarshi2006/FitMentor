@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { getCookie } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { chatCompletion, type ChatMessage } from "./ai-gateway.server";
-import { resolveSessionFromToken } from "@/utils/session";
+import { resolveSessionFromToken, getRequestIp } from "@/utils/session";
 import { getEnv } from "@/utils/env";
 
 const Input = z.object({
@@ -34,15 +34,17 @@ const Input = z.object({
       protein: z.number().optional(),
     })
     .optional(),
-  user_sub: z.string().optional(),
-  user_email: z.string().optional(),
 });
 
 const apiUrl = () => getEnv("API_URL");
 
 export const askCoach = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) => Input.parse(d))
+  .validator((d: unknown) => Input.parse(d))
   .handler(async ({ data }) => {
+    const raw = getCookie("fitmentor_session");
+    const session = raw ? await resolveSessionFromToken(raw, getRequestIp()) : null;
+    if (!session) throw new Error("Not authenticated");
+
     const p = data.profile;
     const healthStr = p?.healthConditions?.length
       ? `- Health conditions: ${p.healthConditions.join(", ")}`
@@ -73,17 +75,7 @@ ${profileBlock}`;
 
     // Resolve session server-side (cookie-based) as primary source.
     // Frontend useAuth() may be null on first render due to useEffect race.
-    let sub = data.user_sub || null;
-    let email = data.user_email || null;
-    if (!sub) {
-      try {
-        const raw = getCookie("fitmentor_session");
-        if (raw) {
-          const sess = await resolveSessionFromToken(raw);
-          if (sess) { sub = sess.sub; email = sess.email; }
-        }
-      } catch {}
-    }
+    const { sub, email } = session;
     let tier = "free";
 
     if (sub) {
@@ -98,9 +90,11 @@ ${profileBlock}`;
         if (subRes.ok) {
           const subData = await subRes.json();
           const srv = subData?.data?.subscription;
-          if (srv?.tier) tier = srv.tier;
+          if (srv?.tier && srv.status === "active") tier = srv.tier;
         }
-      } catch {}
+      } catch {
+        // Treat unavailable subscription data as the free tier.
+      }
     }
 
     const messages: ChatMessage[] = [{ role: "system", content: system }, ...data.messages];
@@ -139,15 +133,16 @@ ${profileBlock}`;
   });
 
 export const generateChatTitle = createServerFn({ method: "POST" })
-  .inputValidator((d: unknown) =>
-    z
-      .object({ userMessage: z.string().min(1).max(500) })
-      .parse(d),
-  )
+  .validator((d: unknown) => z.object({ userMessage: z.string().min(1).max(500) }).parse(d))
   .handler(async ({ data }) => {
     try {
+      const sessionCookie = getCookie("fitmentor_session");
+      const session = sessionCookie
+        ? await resolveSessionFromToken(sessionCookie, getRequestIp())
+        : null;
+      if (!session) throw new Error("Not authenticated");
       const prompt = data.userMessage.slice(0, 200);
-      const raw = await chatCompletion({
+      const rawTitle = await chatCompletion({
         messages: [
           {
             role: "system",
@@ -156,9 +151,10 @@ export const generateChatTitle = createServerFn({ method: "POST" })
           },
           { role: "user", content: prompt },
         ],
+        userId: session.sub,
         tier: "free",
       });
-      let title = raw
+      let title = rawTitle
         .split("\n")[0]
         .replace(/["'.,!?]/g, "")
         .trim()
