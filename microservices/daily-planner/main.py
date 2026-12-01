@@ -2,6 +2,7 @@ import os
 import json
 import hmac
 import logging
+import time
 from datetime import date
 from typing import Any
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -29,6 +30,28 @@ TIER_MULTIPLIER = {
 
 r = None
 db_conn = None
+
+
+def connect_database():
+    database_url = os.environ["DATABASE_URL"]
+    last_error = None
+    for attempt in range(8):
+        try:
+            conn = psycopg2.connect(database_url, connect_timeout=10)
+            logger.info("Connected to PostgreSQL")
+            return conn
+        except psycopg2.OperationalError as error:
+            last_error = error
+            if attempt == 7:
+                break
+            delay = min(2**attempt, 15)
+            logger.warning(
+                "PostgreSQL unavailable (%s); retrying in %d seconds",
+                type(error).__name__,
+                delay,
+            )
+            time.sleep(delay)
+    raise last_error
 
 def connect_redis():
     global r
@@ -331,7 +354,7 @@ def generate_for_user(conn, cf_sub: str) -> None:
 
 def run():
     connect_redis()
-    conn = psycopg2.connect(os.environ["DATABASE_URL"])
+    conn = connect_database()
     users = get_users(conn)
     logger.info("Loaded %d users", len(users))
 
@@ -406,7 +429,7 @@ class GenerateHandler(BaseHTTPRequestHandler):
 def serve():
     connect_redis()
     port = int(os.environ.get("PORT", "8080"))
-    conn = psycopg2.connect(os.environ["DATABASE_URL"])
+    conn = connect_database()
     GenerateHandler.conn = conn
     server = HTTPServer(("0.0.0.0", port), GenerateHandler)
     logger.info("HTTP server listening on port %d", port)
