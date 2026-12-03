@@ -75,10 +75,11 @@ cd apps/api && cargo run                 # REST → api port
 
 ## 🚀 Production deployment
 
-**Primary path (current): AWS EC2 + Docker Compose + Cloudflare Pages.**
+**Current production topology: Fly.io + Cloudflare Pages.**
 
-- **Web** deploys to Cloudflare Pages from `apps/web/dist` (CI does this on every push to `main`). Configure `APP_URL`, `API_URL`, `API_SHARED_SECRET`, `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, plus the KV session binding and Workers AI binding. Add `APP_URL/auth/google/callback` to the Google OAuth client’s authorized redirect URIs.
-- **Backend** (API + Gleam WS + daily planner + Postgres + Redis + Caddy) runs on EC2. One-shot: `bash deploy/ec2-deploy.sh` on the instance (installs Docker, adds swap, pulls the repo, installs `deploy/env.prod` as `.env`, builds and starts everything, waits for `https://40-192-40-60.sslip.io/v1/health`). Manual path: copy `docker-compose.prod.yml.example` → `docker-compose.prod.yml`, `cp deploy/env.prod .env`, then `docker compose -f docker-compose.prod.yml up -d --build`. Caddy terminates TLS; only :80/:443 are public. `deploy/env.prod` is gitignored and carries the rotated `API_SHARED_SECRET` (kept in sync with the Pages secret).
+- **Web** deploys to Cloudflare Pages from `apps/web/dist` (CI skips deploy without `CLOUDFLARE_API_TOKEN`; manual: `npx wrangler pages deploy apps/web/dist --project-name fitmentor`). Requires `APP_URL`, `API_URL`, `API_SHARED_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, plus the KV session binding and Workers AI binding. `API_URL` points at `https://fitmentor-api.fly.dev`. Add `APP_URL/auth/google/callback` to the Google OAuth client’s authorized redirect URIs.
+- **Backend** runs as three Fly apps in `sin`: `fitmentor-api` (Rust API + Python planner combined via `start.sh`, secrets: `DATABASE_URL`, `API_SHARED_SECRET`, `AI_WORKER_URL`, `APP_URL`, `CORS_ORIGIN`, `INGEST_URL`, `PLANNER_URL`, `REDIS_URL`), `fitmentor-redis`, `fitmentor-ws`. Deploy: `flyctl deploy . -c apps/api/fly.toml`. **Note:** trial orgs stop machines after 5 minutes; traffic auto-restarts them (add a credit card on Fly for always-on).
+- **EC2 alternative**: ready-to-run kit in `deploy/` (`ec2-deploy.sh` one-shot, `Caddyfile`, `env.prod` with generated secrets matching Pages) + `docker-compose.prod.yml.example`. Use when AWS credentials are available.
 - **APK**: the `Build Android APK` workflow wraps the PWA with Capacitor and uploads `FitMentor-APK` as an artifact.
 
 Fly.io configs (`apps/api/fly.toml`, `apps/ws/fly.toml`, `infra/redis/fly.toml`) exist as an alternative target; Fly machines and managed data services are billable — check pricing before enabling.
