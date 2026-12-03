@@ -20,12 +20,12 @@ jobs:
           distribution: zulu
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
-
+      # ubuntu-latest ships ANDROID_HOME + cmdline-tools; no need for setup-android
+      # (its default `tools` package no longer exists in Google's SDK repo)
       - name: Accept licenses & install SDK 36
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" || true
 
       - name: Install dependencies
         run: npm ci

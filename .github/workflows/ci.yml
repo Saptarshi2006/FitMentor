@@ -41,12 +41,12 @@ jobs:
         working-directory: apps/web
       - run: npm run build --workspace @fitmentor/web
       - name: Deploy to Cloudflare Pages
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && secrets.CLOUDFLARE_API_TOKEN != ''
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=fitmentor
+          command: pages deploy apps/web/dist --project-name=fitmentor
 
   api:
     name: Rust API
@@ -77,5 +77,6 @@ jobs:
         with:
           otp-version: "27"
           gleam-version: "1.17.0"
+          rebar3-version: "3.24.0"
       - run: gleam build
       - run: gleam check
