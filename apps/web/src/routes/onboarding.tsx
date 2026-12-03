@@ -16,8 +16,10 @@ import { UPDATE_PROFILE_MUTATION } from "@/lib/graphql/mutations";
 import { ChevronLeft } from "lucide-react";
 import { cn } from "@/utils/cn";
 import logoImg from "@/assets/logo-v2.png";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/onboarding")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "Welcome to FitMentor AI" }] }),
   component: Onboarding,
 });

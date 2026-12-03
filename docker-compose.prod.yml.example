@@ -68,11 +68,15 @@ services:
       - "8002:8002"
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
-      AI_WORKER_URL: ${AI_WORKER_URL:-https://your-domain.pages.dev/api/ai/complete}
+      REDIS_URL: redis://redis:6379
       API_SHARED_SECRET: ${API_SHARED_SECRET:?Set API_SHARED_SECRET in .env}
+      AI_WORKER_URL: ${AI_WORKER_URL:-https://fitmentor-ey9.pages.dev/api/ai/complete}
       PORT: "8002"
       MODE: "http"
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   postgres:
     image: postgres:16-alpine

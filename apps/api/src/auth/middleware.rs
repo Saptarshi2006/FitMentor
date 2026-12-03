@@ -26,14 +26,20 @@ impl FromRequestParts<AppState> for AuthUser {
                         .get("x-user-id")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
+                        .trim()
                         .to_string();
-                    let email = parts
-                        .headers
-                        .get("x-user-email")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_string();
-                    return Ok(AuthUser { user_id, email });
+                    // Never trust the shared secret alone — an empty user id would
+                    // allow anonymous access to every user-scoped endpoint.
+                    if !user_id.is_empty() {
+                        let email = parts
+                            .headers
+                            .get("x-user-email")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        return Ok(AuthUser { user_id, email });
+                    }
+                    // fall through to JWT auth instead of accepting an empty principal
                 }
             }
         }

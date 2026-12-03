@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
 import { useState, useEffect } from "react";
 import { MobileShell } from "@/components/MobileShell";
 import { loadProfile, useProfile, calcTargets, type Profile } from "@/utils/profile";
@@ -24,8 +25,33 @@ import {
   Dumbbell,
 } from "lucide-react";
 import { toast } from "sonner";
+import { GeneratePlanButton } from "@/components/GeneratePlan";
+import { askCoach } from "@/services/coach-functions";
+import { requireSession } from "@/utils/guard";
+
+const NO_ADVICE = "No advice available yet. Generate a plan first.";
+const NO_ANALYSIS = "No analysis available yet. Generate a plan first.";
+
+function toCoachProfile(profile: Profile | null | undefined) {
+  if (!profile) return undefined;
+  return {
+    name: profile.name,
+    age: profile.age,
+    gender: profile.gender,
+    heightCm: profile.heightCm,
+    weightKg: profile.weightKg,
+    goal: profile.goal,
+    place: profile.place,
+    experience: profile.experience,
+    diet: profile.diet,
+    daysPerWeek: profile.daysPerWeek,
+    budgetPerDay: profile.budgetPerDay,
+    healthConditions: profile.healthConditions,
+  };
+}
 
 export const Route = createFileRoute("/tools")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "AI Tools — FitMentor" }] }),
   component: ToolsPage,
 });
@@ -119,17 +145,21 @@ function BMIAnalyzer() {
           ? "text-orange-400"
           : "text-red-400";
 
-  const getAiRecommendations = async () => {
-    setLoading(true);
+  const getAiRecommendations = async (opts?: { silent?: boolean }): Promise<boolean> => {
+    if (!opts?.silent) setLoading(true);
     try {
       const client = getClient();
       const data = await client.request<{ todayAiPlan: { plan: string[] } | null }>(TODAY_AI_PLAN_QUERY, { table: "bmi_advice" });
       const tips = data.todayAiPlan?.plan;
-      setAiTips(tips && tips.length > 0 ? tips.join("\n") : "No advice available yet. Generate a plan first.");
+      const has = Boolean(tips && tips.length > 0);
+      setAiTips(has ? tips!.join("\n") : NO_ADVICE);
+      return has;
     } catch {
       setAiTips("Failed to get AI recommendations. Try again.");
+      return false;
+    } finally {
+      if (!opts?.silent) setLoading(false);
     }
-    setLoading(false);
   };
 
   return (
@@ -202,7 +232,7 @@ function BMIAnalyzer() {
             size="sm"
             variant="outline"
             className="mt-3 w-full"
-            onClick={getAiRecommendations}
+            onClick={() => void getAiRecommendations()}
             disabled={loading}
           >
             {loading ? <Loader className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -213,6 +243,9 @@ function BMIAnalyzer() {
           <div className="mt-3 rounded-xl bg-background p-4 text-sm whitespace-pre-wrap">
             {aiTips}
           </div>
+        )}
+        {aiTips === NO_ADVICE && (
+          <GeneratePlanButton onRefresh={() => getAiRecommendations({ silent: true })} />
         )}
       </div>
     </div>
@@ -253,17 +286,21 @@ function SleepTracker() {
           ? "text-green-400"
           : "text-blue-400";
 
-  const getSleepTips = async () => {
-    setLoading(true);
+  const getSleepTips = async (opts?: { silent?: boolean }): Promise<boolean> => {
+    if (!opts?.silent) setLoading(true);
     try {
       const client = getClient();
       const data = await client.request<{ todayAiPlan: { plan: string[] } | null }>(TODAY_AI_PLAN_QUERY, { table: "sleep_advice" });
       const tips = data.todayAiPlan?.plan;
-      setAiTips(tips && tips.length > 0 ? tips.join("\n") : "No advice available yet. Generate a plan first.");
+      const has = Boolean(tips && tips.length > 0);
+      setAiTips(has ? tips!.join("\n") : NO_ADVICE);
+      return has;
     } catch {
       setAiTips("Failed to get AI advice. Try again.");
+      return false;
+    } finally {
+      if (!opts?.silent) setLoading(false);
     }
-    setLoading(false);
   };
 
   return (
@@ -318,7 +355,7 @@ function SleepTracker() {
           size="sm"
           variant="outline"
           className="mt-4 w-full"
-          onClick={getSleepTips}
+          onClick={() => void getSleepTips()}
           disabled={loading}
         >
           {loading ? <Loader className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -328,6 +365,9 @@ function SleepTracker() {
           <div className="mt-3 rounded-xl bg-background p-4 text-sm whitespace-pre-wrap">
             {aiTips}
           </div>
+        )}
+        {aiTips === NO_ADVICE && (
+          <GeneratePlanButton onRefresh={() => getSleepTips({ silent: true })} />
         )}
       </div>
     </div>
@@ -396,6 +436,7 @@ function StepsTracker() {
 
 function InjuryAssessment() {
   const { profile } = useProfile();
+  const ask = useServerFn(askCoach);
   const [painArea, setPainArea] = useState("");
   const [description, setDescription] = useState("");
   const [advice, setAdvice] = useState<string | null>(null);
@@ -410,18 +451,40 @@ function InjuryAssessment() {
     { id: "elbow", label: "Elbow", icon: "💪" },
   ];
 
-  const getAIAdvice = async () => {
-    if (!painArea) return;
-    setLoading(true);
+  const getAIAdvice = async (opts?: { silent?: boolean }): Promise<boolean> => {
+    if (!painArea) return false;
+    if (!opts?.silent) setLoading(true);
     try {
+      // Send the user's typed description to the coach for a real assessment
+      if (description.trim()) {
+        const { reply } = await ask({
+          data: {
+            messages: [
+              {
+                role: "user" as const,
+                content: `Pain assessment — area: ${painArea}. ${description.trim().slice(0, 800)} Give 3-4 concise, practical tips and flag any red flags that need a doctor.`,
+              },
+            ],
+            profile: toCoachProfile(profile),
+          },
+        });
+        if (reply) {
+          setAdvice(reply);
+          return true;
+        }
+      }
       const client = getClient();
       const data = await client.request<{ todayAiPlan: { plan: string[] } | null }>(TODAY_AI_PLAN_QUERY, { table: "injury_advice" });
       const tips = data.todayAiPlan?.plan;
-      setAdvice(tips && tips.length > 0 ? tips.join("\n") : "No advice available yet. Generate a plan first.");
+      const has = Boolean(tips && tips.length > 0);
+      setAdvice(has ? tips!.join("\n") : NO_ADVICE);
+      return has;
     } catch {
       setAdvice("Failed to get AI advice. Try again.");
+      return false;
+    } finally {
+      if (!opts?.silent) setLoading(false);
     }
-    setLoading(false);
   };
 
   return (
@@ -462,7 +525,7 @@ function InjuryAssessment() {
             <Button
               size="sm"
               className="mt-2 w-full"
-              onClick={getAIAdvice}
+              onClick={() => void getAIAdvice()}
               disabled={loading}
             >
               {loading ? <Loader className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -474,6 +537,9 @@ function InjuryAssessment() {
           <div className="mt-4 rounded-xl bg-background p-4 text-sm whitespace-pre-wrap">
             {advice}
           </div>
+        )}
+        {advice === NO_ADVICE && (
+          <GeneratePlanButton onRefresh={() => getAIAdvice({ silent: true })} />
         )}
       </div>
     </div>
@@ -675,23 +741,46 @@ const EXERCISE_LIST = [
 
 function FormAnalyzer() {
   const { profile } = useProfile();
+  const ask = useServerFn(askCoach);
   const [exercise, setExercise] = useState("");
   const [description, setDescription] = useState("");
   const [analysis, setAnalysis] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const analyze = async () => {
-    if (!exercise) return;
-    setLoading(true);
+  const analyze = async (opts?: { silent?: boolean }): Promise<boolean> => {
+    if (!exercise) return false;
+    if (!opts?.silent) setLoading(true);
     try {
+      // Send the user's typed description to the coach for a real form review
+      if (description.trim()) {
+        const { reply } = await ask({
+          data: {
+            messages: [
+              {
+                role: "user" as const,
+                content: `Form check for ${exercise}: ${description.trim().slice(0, 800)} Give 3-5 concise form cues and flag any pain risk.`,
+              },
+            ],
+            profile: toCoachProfile(profile),
+          },
+        });
+        if (reply) {
+          setAnalysis(reply);
+          return true;
+        }
+      }
       const client = getClient();
       const data = await client.request<{ todayAiPlan: { plan: string[] } | null }>(TODAY_AI_PLAN_QUERY, { table: "form_advice" });
       const tips = data.todayAiPlan?.plan;
-      setAnalysis(tips && tips.length > 0 ? tips.join("\n") : "No analysis available yet. Generate a plan first.");
+      const has = Boolean(tips && tips.length > 0);
+      setAnalysis(has ? tips!.join("\n") : NO_ANALYSIS);
+      return has;
     } catch {
       setAnalysis("Failed to analyze. Try again.");
+      return false;
+    } finally {
+      if (!opts?.silent) setLoading(false);
     }
-    setLoading(false);
   };
 
   return (
@@ -734,7 +823,7 @@ function FormAnalyzer() {
             <Button
               size="sm"
               className="mt-2 w-full"
-              onClick={analyze}
+              onClick={() => void analyze()}
               disabled={loading}
             >
               {loading ? <Loader className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
@@ -746,6 +835,9 @@ function FormAnalyzer() {
           <div className="mt-4 rounded-xl bg-background p-4 text-sm whitespace-pre-wrap">
             {analysis}
           </div>
+        )}
+        {analysis === NO_ANALYSIS && (
+          <GeneratePlanButton onRefresh={() => analyze({ silent: true })} />
         )}
       </div>
     </div>

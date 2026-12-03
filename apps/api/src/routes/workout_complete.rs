@@ -21,16 +21,13 @@ pub struct WorkoutCompletionItem {
 /// POST /v1/workout/complete — mark a workout day as completed.
 pub async fn complete(
     State(state): State<AppState>,
-    AuthUser { user_id, .. }: AuthUser,
+    AuthUser { user_id, email }: AuthUser,
     Json(req): Json<WorkoutCompleteRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let pool = &state.pool;
     let today = Utc::now().date_naive();
 
-    let uuid: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
-        .bind(&user_id)
-        .fetch_one(pool)
-        .await?;
+    let uuid = crate::db::ensure_user(pool, &user_id, &email).await?;
 
     sqlx::query(
         "INSERT INTO workout_completions (user_id, date, day_index, title)
@@ -50,15 +47,12 @@ pub async fn complete(
 /// GET /v1/workout/completions — get today's completed workout days.
 pub async fn completions(
     State(state): State<AppState>,
-    AuthUser { user_id, .. }: AuthUser,
+    AuthUser { user_id, email }: AuthUser,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let pool = &state.pool;
     let today = Utc::now().date_naive();
 
-    let uuid: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
-        .bind(&user_id)
-        .fetch_one(pool)
-        .await?;
+    let uuid = crate::db::ensure_user(pool, &user_id, &email).await?;
 
     let rows = sqlx::query_as::<_, WorkoutCompletionItem>(
         "SELECT day_index, title FROM workout_completions

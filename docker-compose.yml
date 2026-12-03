@@ -72,19 +72,12 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://fitmentor:fitmentor-dev-password@postgres:5432/fitmentor}
       REDIS_URL: redis://redis:6379
       API_SHARED_SECRET: ${API_SHARED_SECRET:-fitmentor-local-dev-shared-secret}
-      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
-      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      AI_WORKER_URL: ${AI_WORKER_URL:-https://fitmentor-ey9.pages.dev/api/ai/complete}
       PORT: "8002"
       MODE: "http"
-
-  tigerbeetle:
-    image: ghcr.io/tigerbeetle/tigerbeetle
-    ports:
-      - "3001:3001"
-    command: ["start", "--addresses=0.0.0.0:3001", "--format", "0", "/data/0_0.tigerbeetle"]
-    volumes:
-      - tbdata:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   pgdata:
-  tbdata:

@@ -284,7 +284,16 @@ export const clearGoogleOAuthState = createServerFn({ method: "POST" }).handler(
   return { ok: true } as const;
 });
 
-export function logout() {
+export async function logout() {
+  try {
+    await forgetDevice();
+  } catch {
+    try {
+      await clearSession();
+    } catch {
+      // best-effort: still redirect even if teardown fails
+    }
+  }
   window.location.href = "/";
 }
 

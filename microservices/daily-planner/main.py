@@ -193,6 +193,8 @@ def generate_meal_plan(profile: dict) -> list[dict]:
 
     parsed = _ai_retry(system, prompt, 2048)
     meals = parsed.get("meals") if isinstance(parsed, dict) and isinstance(parsed.get("meals"), list) else (parsed if isinstance(parsed, list) else [])
+    if not meals:
+        return []
     plan_id = f"plan-{date.today().isoformat()}"
     return [{"id": plan_id, "title": "Today's Plan", "budgetPerDay": budget, "diet": diet, "meals": meals}]
 
@@ -309,13 +311,13 @@ def get_recent_logs(conn, user_id, days: int = 7) -> list[dict]:
         return cur.fetchall()
 
 
-def generate_for_user(conn, cf_sub: str) -> None:
+def generate_for_user(conn, cf_sub: str) -> dict:
     if not check_quota(cf_sub):
-        return
+        return {"status": "quota_exceeded", "saved": [], "failed": []}
     user = get_user_by_cf_sub(conn, cf_sub)
     if not user:
         logger.warning("User %s not found, skipping", cf_sub)
-        return
+        return {"status": "user_not_found", "saved": [], "failed": []}
 
     user_uuid = user["id"]
     logger.info("Processing user %s (%s)", user["name"], cf_sub)
@@ -323,33 +325,34 @@ def generate_for_user(conn, cf_sub: str) -> None:
     profile = get_profile(conn, user_uuid)
     if not profile:
         logger.warning("No profile for %s, skipping", cf_sub)
-        return
+        return {"status": "no_profile", "saved": [], "failed": []}
 
     recent_logs = get_recent_logs(conn, user_uuid, 7)
 
-    meal_plan = generate_meal_plan(profile)
-    save_plan(conn, "meal_plans", cf_sub, meal_plan)
-    logger.info("  Meal plan saved")
+    saved: list[str] = []
+    failed: list[str] = []
 
-    workout_plan = generate_workout_plan(profile)
-    save_plan(conn, "workout_plans", cf_sub, workout_plan)
-    logger.info("  Workout plan saved")
+    def _store(table: str, payload) -> None:
+        if payload:
+            save_plan(conn, table, cf_sub, payload)
+            saved.append(table)
+            logger.info("  %s saved", table)
+        else:
+            failed.append(table)
+            logger.warning("  %s generation returned empty — not saved", table)
 
-    bmi_advice = generate_bmi_advice(profile)
-    save_plan(conn, "bmi_advice", cf_sub, bmi_advice)
-    logger.info("  BMI advice saved")
+    _store("meal_plans", generate_meal_plan(profile))
+    _store("workout_plans", generate_workout_plan(profile))
+    _store("bmi_advice", generate_bmi_advice(profile))
+    _store("sleep_advice", generate_sleep_advice(profile, recent_logs))
+    _store("injury_advice", generate_injury_prevention(profile))
+    _store("form_advice", generate_form_tips(profile))
 
-    sleep_advice = generate_sleep_advice(profile, recent_logs)
-    save_plan(conn, "sleep_advice", cf_sub, sleep_advice)
-    logger.info("  Sleep advice saved")
-
-    injury_advice = generate_injury_prevention(profile)
-    save_plan(conn, "injury_advice", cf_sub, injury_advice)
-    logger.info("  Injury prevention saved")
-
-    form_advice = generate_form_tips(profile)
-    save_plan(conn, "form_advice", cf_sub, form_advice)
-    logger.info("  Form tips saved")
+    if not saved:
+        return {"status": "ai_failed", "saved": saved, "failed": failed}
+    if failed:
+        return {"status": "partial", "saved": saved, "failed": failed}
+    return {"status": "ok", "saved": saved, "failed": failed}
 
 
 def run():
@@ -360,7 +363,11 @@ def run():
 
     for user in users:
         try:
-            generate_for_user(conn, user["cf_access_sub"])
+            result = generate_for_user(conn, user["cf_access_sub"])
+            if result.get("status") not in ("ok", "partial"):
+                logger.warning(
+                    "Skipped %s: %s", user["cf_access_sub"], result.get("status")
+                )
         except Exception as e:
             logger.error("Failed for user %s: %s", user["cf_access_sub"], e)
 
@@ -412,10 +419,15 @@ class GenerateHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            generate_for_user(conn, cf_sub)
+            result = generate_for_user(conn, cf_sub)
+            if result.get("status") == "ai_failed":
+                self.send_response(502)
+                self.end_headers()
+                self.wfile.write(json.dumps(result).encode())
+                return
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(b'{"status":"ok"}')
+            self.wfile.write(json.dumps({"status": "ok", **result}).encode())
         except Exception as e:
             logger.error("HTTP generate failed for %s: %s", cf_sub, e)
             self.send_response(500)

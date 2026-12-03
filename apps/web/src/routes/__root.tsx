@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { reportLovableError } from "../utils/lovable-error-reporting";
+import { AuthProvider } from "../utils/auth";
 import { Toaster } from "../components/ui/sonner";
 import { loadTheme } from "../utils/theme";
 import appCss from "../styles.css?url";
@@ -144,9 +145,11 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
-      <ClientOnlyToaster />
+      <AuthProvider>
+        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+        <Outlet />
+        <ClientOnlyToaster />
+      </AuthProvider>
     </QueryClientProvider>
   );
 }

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { MobileShell } from "@/components/MobileShell";
 import { useProfile } from "@/utils/profile";
 import { EXERCISE_LIBRARY, type WorkoutDay } from "@/utils/workouts";
@@ -10,8 +10,11 @@ import { toast } from "sonner";
 import { getClient } from "@/lib/graphql/client";
 import { TODAY_AI_PLAN_QUERY } from "@/lib/graphql/queries";
 import { fetchTodayLog } from "@/services/sync";
+import { GeneratePlanCard } from "@/components/GeneratePlan";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/workouts")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "Workouts — FitMentor" }] }),
   component: Workouts,
 });
@@ -36,24 +39,38 @@ function Workouts() {
       .catch(() => {});
   }, []);
 
+  const loadPlan = useCallback(
+    async (opts?: { silent?: boolean }): Promise<boolean> => {
+      if (!profile) {
+        setLoading(false);
+        return false;
+      }
+      if (!opts?.silent) {
+        setLoading(true);
+        setFetchError(false);
+      }
+      try {
+        const data = await getClient().request<{
+          todayAiPlan: { plan: WorkoutDay[] } | null;
+        }>(TODAY_AI_PLAN_QUERY, { table: "workout_plans" });
+        const p = data.todayAiPlan?.plan;
+        const list = Array.isArray(p) ? p : [];
+        setPlan(list);
+        setFetchError(false);
+        return list.length > 0;
+      } catch {
+        if (!opts?.silent) setFetchError(true);
+        return false;
+      } finally {
+        if (!opts?.silent) setLoading(false);
+      }
+    },
+    [profile],
+  );
+
   useEffect(() => {
-    setFetchError(false);
-    if (!profile) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    getClient()
-      .request<{ todayAiPlan: { plan: WorkoutDay[] } | null }>(TODAY_AI_PLAN_QUERY, {
-        table: "workout_plans",
-      })
-      .then((data) => {
-        const plan = data.todayAiPlan?.plan;
-        setPlan(Array.isArray(plan) ? plan : []);
-      })
-      .catch(() => setFetchError(true))
-      .finally(() => setLoading(false));
-  }, [profile]);
+    void loadPlan();
+  }, [loadPlan]);
 
   return (
     <MobileShell>
@@ -96,9 +113,25 @@ function Workouts() {
             </div>
           )}
           {!loading && plan.length === 0 && fetchError && (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              Failed to generate workout plan.
-            </p>
+            <div className="space-y-3 py-6 text-center">
+              <p className="text-sm text-muted-foreground">
+                Failed to load your workout plan.
+              </p>
+              <Button
+                variant="outline"
+                className="gap-2"
+                onClick={() => void loadPlan()}
+              >
+                <RefreshCw className="h-4 w-4" /> Retry
+              </Button>
+            </div>
+          )}
+          {!loading && plan.length === 0 && !fetchError && (
+            <GeneratePlanCard
+              title="No plan yet"
+              description="We'll build a week of workouts around your goals, schedule and experience."
+              onRefresh={() => loadPlan({ silent: true })}
+            />
           )}
           {!loading &&
             plan.map((day, i) => (

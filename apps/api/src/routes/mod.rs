@@ -56,6 +56,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/workout/today",
             axum::routing::get(ai_plans::get_workout_plan).put(ai_plans::upsert_workout_plan),
         )
+        .route(
+            "/v1/plans/generate",
+            axum::routing::post(ai_plans::generate),
+        )
         // AI Tools advice (daily cached)
         .route(
             "/v1/tools/bmi-advice",

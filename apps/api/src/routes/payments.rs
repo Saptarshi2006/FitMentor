@@ -141,11 +141,23 @@ pub async fn webhook_handler(
     tracing::info!("Polar webhook received: {event_type}");
 
     match event_type {
-        "subscription.created" | "subscription.active" | "order.paid" => {
+        "subscription.created" | "subscription.active" => {
             process_subscription_event(&state, &payload).await?;
         }
-        "subscription.canceled" => {
+        "order.paid" => {
+            // Only subscription-backed orders create/update subscriptions;
+            // one-time orders are logged and skipped (never 500).
+            if payload["data"]["subscription"].is_object() {
+                process_subscription_event(&state, &payload).await?;
+            } else {
+                tracing::warn!("order.paid without embedded subscription — skipping");
+            }
+        }
+        "subscription.canceled" | "subscription.expired" => {
             update_subscription_status(&state, &payload, "canceled").await?;
+        }
+        "subscription.uncanceled" => {
+            update_subscription_status(&state, &payload, "active").await?;
         }
         "subscription.revoked" => {
             update_subscription_status(&state, &payload, "revoked").await?;
@@ -210,14 +222,45 @@ async fn process_subscription_event(
     payload: &serde_json::Value,
 ) -> Result<(), AppError> {
     let data = &payload["data"];
+    // order.paid wraps the subscription under data.subscription; subscription.* events
+    // carry the fields directly on data. Normalize both shapes here.
+    let embedded = data["subscription"]
+        .as_object()
+        .map(|_| &data["subscription"]);
 
-    let polar_sub_id = data["id"].as_str().unwrap_or("");
-    let status = data["status"].as_str().unwrap_or("active");
-    let product_id = data["product_id"].as_str().unwrap_or("");
-    let price_id = data["price_id"].as_str().unwrap_or("");
-    let current_period_start = data["current_period_start"].as_str().unwrap_or("");
-    let current_period_end = data["current_period_end"].as_str().unwrap_or("");
-    let cancel_at_period_end = data["cancel_at_period_end"].as_bool().unwrap_or(false);
+    let polar_sub_id = embedded
+        .and_then(|s| s["id"].as_str())
+        .or_else(|| data["id"].as_str())
+        .unwrap_or("");
+    let status = data["status"]
+        .as_str()
+        .or_else(|| embedded.and_then(|s| s["status"].as_str()))
+        .unwrap_or("active");
+    let product_id = embedded
+        .and_then(|s| s["product_id"].as_str())
+        .or_else(|| data["product_id"].as_str())
+        .unwrap_or("");
+    let price_id = embedded
+        .and_then(|s| s["price_id"].as_str())
+        .or_else(|| data["price_id"].as_str())
+        .unwrap_or("");
+    let current_period_start = embedded
+        .and_then(|s| s["current_period_start"].as_str())
+        .or_else(|| data["current_period_start"].as_str())
+        .unwrap_or("");
+    let current_period_end = embedded
+        .and_then(|s| s["current_period_end"].as_str())
+        .or_else(|| data["current_period_end"].as_str())
+        .unwrap_or("");
+    let cancel_at_period_end = embedded
+        .and_then(|s| s["cancel_at_period_end"].as_bool())
+        .or_else(|| data["cancel_at_period_end"].as_bool())
+        .unwrap_or(false);
+
+    if polar_sub_id.is_empty() {
+        tracing::warn!("Polar event missing subscription id — skipping");
+        return Ok(());
+    }
 
     // Determine tier from product ID
     let tier = if product_id == state.polar_premium_product_id
@@ -230,43 +273,33 @@ async fn process_subscription_event(
         "free"
     };
 
-    // Extract user_id from metadata
-    let user_id_str = data["metadata"]["user_id"].as_str().unwrap_or("");
+    // User resolution: checkout metadata (on order or subscription) → email fallback
+    let user_id_str = data["metadata"]["user_id"]
+        .as_str()
+        .or_else(|| embedded.and_then(|s| s["metadata"]["user_id"].as_str()))
+        .unwrap_or("");
+    let email = data["user_email"]
+        .as_str()
+        .or_else(|| data["customer"]["email"].as_str())
+        .or_else(|| embedded.and_then(|s| s["user_email"].as_str()))
+        .unwrap_or("");
 
-    if user_id_str.is_empty() {
-        let email = data["user_email"].as_str().unwrap_or("");
-        if !email.is_empty() {
-            let user_uuid: Option<uuid::Uuid> =
-                sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
-                    .bind(email)
-                    .fetch_optional(&state.pool)
-                    .await?;
-            if let Some(uuid) = user_uuid {
-                upsert_subscription(
-                    state,
-                    SubscriptionRecord {
-                        user_id: uuid,
-                        polar_sub_id,
-                        product_id,
-                        price_id,
-                        tier,
-                        status,
-                        current_period_start,
-                        current_period_end,
-                        cancel_at_period_end,
-                    },
-                )
-                .await?;
-                return Ok(());
-            }
-        }
-    } else {
-        let user_uuid: Option<uuid::Uuid> =
-            sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
-                .bind(user_id_str)
-                .fetch_optional(&state.pool)
-                .await?;
-        if let Some(uuid) = user_uuid {
+    let mut resolved: Option<uuid::Uuid> = None;
+    if !user_id_str.is_empty() {
+        resolved = sqlx::query_scalar("SELECT id FROM users WHERE cf_access_sub = $1")
+            .bind(user_id_str)
+            .fetch_optional(&state.pool)
+            .await?;
+    }
+    if resolved.is_none() && !email.is_empty() {
+        resolved = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+            .bind(email)
+            .fetch_optional(&state.pool)
+            .await?;
+    }
+
+    match resolved {
+        Some(uuid) => {
             upsert_subscription(
                 state,
                 SubscriptionRecord {
@@ -282,6 +315,13 @@ async fn process_subscription_event(
                 },
             )
             .await?;
+        }
+        None => {
+            // Never silently drop a paid event — log loudly so it can be replayed.
+            tracing::warn!(
+                "Polar event {event} could not be matched to a user (sub={polar_sub_id}, email={email}, metadata_user={user_id_str})",
+                event = payload["type"].as_str().unwrap_or("unknown"),
+            );
         }
     }
 
@@ -305,6 +345,9 @@ async fn upsert_subscription(
     subscription: SubscriptionRecord<'_>,
 ) -> Result<(), AppError> {
     let pool = &state.pool;
+    // Empty period strings (e.g. order.paid payloads) must bind as NULL, not ''
+    let period_start = nonempty(subscription.current_period_start);
+    let period_end = nonempty(subscription.current_period_end);
     sqlx::query(
         "INSERT INTO subscriptions
             (user_id, polar_sub_id, polar_product_id, polar_price_id, tier, status,
@@ -312,13 +355,12 @@ async fn upsert_subscription(
          VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9)
          ON CONFLICT (polar_sub_id) DO UPDATE SET
             user_id = EXCLUDED.user_id,
-            polar_sub_id = EXCLUDED.polar_sub_id,
             polar_product_id = EXCLUDED.polar_product_id,
             polar_price_id = EXCLUDED.polar_price_id,
             tier = EXCLUDED.tier,
             status = EXCLUDED.status,
-            current_period_start = EXCLUDED.current_period_start,
-            current_period_end = EXCLUDED.current_period_end,
+            current_period_start = COALESCE(EXCLUDED.current_period_start, subscriptions.current_period_start),
+            current_period_end = COALESCE(EXCLUDED.current_period_end, subscriptions.current_period_end),
             cancel_at_period_end = EXCLUDED.cancel_at_period_end,
             updated_at = now()",
     )
@@ -328,13 +370,21 @@ async fn upsert_subscription(
     .bind(subscription.price_id)
     .bind(subscription.tier)
     .bind(subscription.status)
-    .bind(subscription.current_period_start)
-    .bind(subscription.current_period_end)
+    .bind(period_start)
+    .bind(period_end)
     .bind(subscription.cancel_at_period_end)
     .execute(pool)
     .await?;
 
     Ok(())
+}
+
+fn nonempty(s: &str) -> Option<&str> {
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 async fn update_subscription_status(
@@ -375,13 +425,14 @@ async fn update_subscription_period(
     if !polar_sub_id.is_empty() {
         let result = sqlx::query(
             "UPDATE subscriptions SET
-                current_period_start = $2::timestamptz, current_period_end = $3::timestamptz,
+                current_period_start = COALESCE($2::timestamptz, current_period_start),
+                current_period_end = COALESCE($3::timestamptz, current_period_end),
                 cancel_at_period_end = $4, updated_at = now()
              WHERE polar_sub_id = $1",
         )
         .bind(polar_sub_id)
-        .bind(current_period_start)
-        .bind(current_period_end)
+        .bind(nonempty(current_period_start))
+        .bind(nonempty(current_period_end))
         .bind(cancel_at_period_end)
         .execute(&state.pool)
         .await?;

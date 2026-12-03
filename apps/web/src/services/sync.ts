@@ -181,3 +181,23 @@ export const fetchSubscription = createServerFn({ method: "POST" }).handler(asyn
   if (!res.ok) return { data: { subscription: null } };
   return res.json();
 });
+
+export const triggerPlanGeneration = createServerFn({ method: "POST" }).handler(async () => {
+  const session = await resolveSession();
+  if (!session) return { ok: false as const };
+  const apiKey = getEnv("API_SHARED_SECRET");
+  if (!apiKey) return { ok: false as const };
+  try {
+    const res = await fetch(`${getEnv("API_URL")}/v1/plans/generate`, {
+      method: "POST",
+      headers: {
+        "X-Api-Key": apiKey,
+        "X-User-Id": session.sub,
+        "X-User-Email": session.email,
+      },
+    });
+    return { ok: res.ok || res.status === 202 };
+  } catch {
+    return { ok: false as const };
+  }
+});

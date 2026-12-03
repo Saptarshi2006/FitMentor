@@ -1,5 +1,9 @@
 import { mkdirSync, writeFileSync, rmSync, appendFileSync } from "fs";
 import { execSync } from "child_process";
+import { createRequire } from "module";
+import { dirname, join } from "path";
+
+const require = createRequire(import.meta.url);
 
 const log = (msg) => {
   console.log(msg);
@@ -21,7 +25,7 @@ try {
     appName: "FitMentor",
     webDir: "dist",
     server: {
-      url: "https://fitmentor-ai-ruddy.vercel.app",
+      url: "https://fitmentor-ey9.pages.dev",
       cleartext: false,
       androidScheme: "https",
     },
@@ -33,8 +37,10 @@ try {
   writeFileSync("capacitor.config.json", JSON.stringify(config));
   log("Config files written");
 
-  // Use the direct path to cap binary (bin symlinks may not be created on GH runners)
-  const capBin = "node node_modules/@capacitor/cli/bin/capacitor";
+  // Resolve cap binary via package path (bin symlinks may not exist on GH runners,
+  // and deps are hoisted to the workspace root by npm ci)
+  const capPkg = require.resolve("@capacitor/cli/package.json");
+  const capBin = `node ${join(dirname(capPkg), "bin", "capacitor")}`;
   run(capBin + " add android");
   run(capBin + " copy android");
 

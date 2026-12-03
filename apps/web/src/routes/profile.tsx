@@ -29,8 +29,10 @@ import {
 } from "lucide-react";
 import { cn } from "@/utils/cn";
 import { toast } from "sonner";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/profile")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "You — FitMentor" }] }),
   component: ProfilePage,
 });
@@ -77,30 +79,36 @@ function ProfilePage() {
     const handler = () => setSub(loadSubscription());
     window.addEventListener("fitmentor:subscription", handler);
 
-    // Check if returning from Polar checkout
     const params = new URLSearchParams(window.location.search);
-    if (params.get("checkout") === "success") {
-      // Fetch subscription from API
-      getSub()
-        .then((json: any) => {
-          const srv = json?.data?.subscription;
-          if (srv && srv.tier !== "free") {
-            const now = new Date();
-            const expiry = new Date(srv.currentPeriodEnd || now);
-            saveSubscription({
-              tier: srv.tier as PlanTier,
-              startDate: now.toISOString(),
-              expiryDate: expiry.toISOString(),
-              paymentMethod: "polar",
-            });
-            setSub(loadSubscription());
-            toast.success(`${getPlanName(srv.tier)} plan activated!`);
-          }
-        })
-        .catch(() => {});
-      // Clean up URL
-      window.history.replaceState({}, "", "/profile");
-    }
+    const fromCheckout = params.get("checkout") === "success";
+
+    // Always re-sync entitlement from the server (checkout return + normal loads)
+    getSub()
+      .then((json: any) => {
+        const srv = json?.data?.subscription;
+        if (srv && srv.tier !== "free" && srv.status !== "revoked") {
+          const now = new Date();
+          const expiry = srv.currentPeriodEnd
+            ? new Date(srv.currentPeriodEnd)
+            : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+          saveSubscription({
+            tier: srv.tier as PlanTier,
+            startDate: now.toISOString(),
+            expiryDate: expiry.toISOString(),
+            paymentMethod: "polar",
+          });
+          setSub(loadSubscription());
+          if (fromCheckout) toast.success(`${getPlanName(srv.tier)} plan activated!`);
+        } else if (srv && (srv.tier === "free" || srv.status === "revoked")) {
+          clearSubscription();
+          setSub(null);
+          if (fromCheckout) toast.error("Payment received, but activation is still pending.");
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (fromCheckout) window.history.replaceState({}, "", "/profile");
+      });
 
     return () => window.removeEventListener("fitmentor:subscription", handler);
   }, []);

@@ -16,7 +16,8 @@ pub struct DateRangeQuery {
     pub to: NaiveDate,
 }
 
-async fn get_user_id(pool: &sqlx::PgPool, cf_sub: &str) -> Result<User, AppError> {
+async fn get_user_id(pool: &sqlx::PgPool, cf_sub: &str, email: &str) -> Result<User, AppError> {
+    crate::db::ensure_user(pool, cf_sub, email).await?;
     sqlx::query_as::<_, User>(
         r#"SELECT id, cf_access_sub, email, name, created_at, updated_at
            FROM users WHERE cf_access_sub = $1"#,
@@ -32,7 +33,7 @@ pub async fn get_today(
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
     let pool = &state.pool;
-    let user = get_user_id(pool, &auth.user_id).await?;
+    let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
 
     let cache_key = format!("cache:today:{}", user.id);
     if let Some(cached) = state.cache.get(&cache_key).await {
@@ -65,7 +66,7 @@ pub async fn upsert_today(
     AxumJson(input): AxumJson<UpdateDailyLog>,
 ) -> Result<Response, AppError> {
     let pool = &state.pool;
-    let user = get_user_id(pool, &auth.user_id).await?;
+    let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
     let today = Utc::now().date_naive();
 
     let log = sqlx::query_as::<_, DailyLog>(
@@ -109,7 +110,7 @@ pub async fn get_range(
     Query(query): Query<DateRangeQuery>,
 ) -> Result<Response, AppError> {
     let pool = &state.pool;
-    let user = get_user_id(pool, &auth.user_id).await?;
+    let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
 
     let logs = sqlx::query_as::<_, DailyLog>(
         r#"SELECT id, user_id, date, water, sleep, steps, protein_g, workout_done, weight_kg,
@@ -145,7 +146,7 @@ pub async fn get_streak(
     }
 
     let pool = &state.pool;
-    let user = get_user_id(pool, &auth.user_id).await?;
+    let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
 
     let rows = sqlx::query_as::<_, DateRow>(
         r#"SELECT date FROM daily_logs

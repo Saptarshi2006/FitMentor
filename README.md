@@ -3,8 +3,8 @@
 # 🏋️ FitMentor
 
 **AI-powered fitness coach built for Indian beginners** — personalized workouts,
-affordable Indian meal plans, daily habit tracking and a real-time AI coach
-streamed over WebSockets. Ships as a **PWA** and a **native Android app**.
+affordable Indian meal plans, daily habit tracking and an AI coach chat.
+Ships as a **PWA** with an installable **Android APK**.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white&style=flat-square)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-61DAFB?logo=react&logoColor=black&style=flat-square)](https://react.dev/)
@@ -23,9 +23,10 @@ streamed over WebSockets. Ships as a **PWA** and a **native Android app**.
 - **Personalized workout plans** — built around equipment, schedule and experience level
 - **Affordable Indian meal plans** — real grocery lists, real rupee budgets, regional food
 - **Daily habit tracking** — streaks, check-ins and progress you can actually see
-- **Real-time AI coach** — streamed chat over WebSockets, not blocking request/response
-- **PWA + native Android** — installable on any phone, works offline-first
+- **AI coach** — profile-aware chat with quota controls (request/response over HTTPS)
+- **PWA + Android APK** — installable on any phone; APK built via Capacitor in CI
 - **Payments** — subscription flows via Polar.sh
+- **Community** — server backend exists; UI is coming soon
 
 ## 🏗️ Architecture
 
@@ -34,20 +35,20 @@ A polyglot monorepo — right tool for each job, one `docker-compose up` to run 
 ```
 FitMentor/
 ├── apps/
-│   ├── web/        # TanStack Start · Vite · React — PWA
-│   ├── mobile/     # React Native — native Android app
+│   ├── web/        # TanStack Start · Vite · React — PWA + Capacitor APK
+│   ├── mobile/     # React Native app (prototype — not wired to the API yet)
 │   ├── api/        # REST API (Rust · Axum · SQLx)
-│   └── ws/         # WebSocket gateway — real-time AI coach stream
+│   └── ws/         # Gleam gateway — community API, ingest, realtime events
 ├── microservices/
-│   └── daily-planner/   # scheduling & plan-generation service
+│   └── daily-planner/   # AI plan-generation service
 ├── packages/
 │   └── shared/     # shared types & contracts
 ├── docs/
-│   └── ARCHITECTURE.md   # single source of truth — schemas, endpoints, flows
+│   └── ARCHITECTURE.md   # schemas, endpoints, flows (partially stale)
 └── docker-compose.yml
 ```
 
-**Stack:** Rust (Axum, SQLx) · TypeScript (React, TanStack Start) · Gleam · Redis · PostgreSQL · React Native
+**Stack:** Rust (Axum, SQLx) · TypeScript (React, TanStack Start) · Gleam · Redis · PostgreSQL
 
 ## 🚀 Quickstart
 
@@ -58,11 +59,12 @@ cp .env.example .env        # fill in your keys
 docker compose up           # builds and runs the whole system
 ```
 
-Individual apps:
+Individual apps (install deps once from the repo root — it's an npm workspaces monorepo):
 
 ```bash
-cd apps/web && npm install && npm run dev      # PWA  → localhost
-cd apps/api && cargo run                       # REST → api port
+npm install                              # root — installs all workspaces
+cd apps/web && npm run dev               # PWA  → localhost
+cd apps/api && cargo run                 # REST → api port
 ```
 
 ## 📚 Docs
@@ -73,11 +75,13 @@ cd apps/api && cargo run                       # REST → api port
 
 ## 🚀 Production deployment
 
-The web app deploys to Cloudflare Pages from `apps/web/dist`. Configure `APP_URL`, `API_URL`, `WS_URL`, `API_SHARED_SECRET`, `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET` as production environment values. Set `VITE_API_URL` during the web build so browser requests reach the API. Add `APP_URL/auth/google/callback` to the Google OAuth client’s authorized redirect URIs.
+**Primary path (current): AWS EC2 + Docker Compose + Cloudflare Pages.**
 
-The Rust API and Python daily planner run together on the `fitmentor-api` Fly app. The API reaches the planner at `http://127.0.0.1:8002`. Redis runs as a separate private Fly app; do not assign it a public IP. The websocket service is available at `fitmentor-ws`. Configure `DATABASE_URL`, `REDIS_URL`, and `API_SHARED_SECRET` on the backend apps before deploying.
+- **Web** deploys to Cloudflare Pages from `apps/web/dist` (CI does this on every push to `main`). Configure `APP_URL`, `API_URL`, `API_SHARED_SECRET`, `SESSION_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, plus the KV session binding and Workers AI binding. Add `APP_URL/auth/google/callback` to the Google OAuth client’s authorized redirect URIs.
+- **Backend** (API + Gleam WS + daily planner + Postgres + Redis) runs on EC2 via `docker-compose.prod.yml` (copy from `docker-compose.prod.yml.example`, fill `.env`, then `docker compose -f docker-compose.prod.yml up -d --build`). Caddy terminates TLS. Required env: `DATABASE_URL`, `REDIS_URL`, `API_SHARED_SECRET`, `APP_URL`, `API_URL`, `CORS_ORIGIN`, `AI_WORKER_URL` (points at `APP_URL/api/ai/complete`).
+- **APK**: the `Build Android APK` workflow wraps the PWA with Capacitor and uploads `FitMentor-APK` as an artifact.
 
-The Fly configurations are in `apps/api/fly.toml`, `apps/ws/fly.toml`, and `infra/redis/fly.toml`. The development Managed Postgres plan and Fly machines are billable; check Fly’s current pricing before enabling billing.
+Fly.io configs (`apps/api/fly.toml`, `apps/ws/fly.toml`, `infra/redis/fly.toml`) exist as an alternative target; Fly machines and managed data services are billable — check pricing before enabling.
 
 ## 🗄️ Data layer
 

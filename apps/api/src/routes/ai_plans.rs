@@ -89,3 +89,35 @@ make_upsert_handlers!(bmi_advice, upsert_bmi_advice);
 make_upsert_handlers!(sleep_advice, upsert_sleep_advice);
 make_upsert_handlers!(injury_advice, upsert_injury_advice);
 make_upsert_handlers!(form_advice, upsert_form_advice);
+
+/// POST /v1/plans/generate — trigger daily-planner for the current user.
+/// Fire-and-forget: returns 202 immediately; clients should refetch plans shortly after.
+pub async fn generate(
+    State(state): State<AppState>,
+    AuthUser { user_id, .. }: AuthUser,
+) -> Result<Response, AppError> {
+    if user_id.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+
+    let planner_url = state.planner_url.clone();
+    let api_shared_secret = state.api_shared_secret.clone();
+    tokio::spawn(async move {
+        if let Err(e) = reqwest::Client::new()
+            .post(format!("{}/generate", planner_url))
+            .header("x-api-key", api_shared_secret)
+            .json(&serde_json::json!({ "user_id": user_id }))
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await
+        {
+            tracing::warn!("failed to trigger planner: {e}");
+        }
+    });
+
+    Ok((
+        StatusCode::ACCEPTED,
+        AxumJson(serde_json::json!({ "status": "generating" })),
+    )
+        .into_response())
+}

@@ -19,8 +19,10 @@ import { Flame, TrendingUp, Weight, Crosshair, FileText } from "lucide-react";
 import { toast } from "sonner";
 import { jsPDF } from "jspdf";
 import { fetchRecentLogs } from "@/services/sync";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/progress")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "Progress — FitMentor" }] }),
   component: ProgressPage,
 });

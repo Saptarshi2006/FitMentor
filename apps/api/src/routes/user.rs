@@ -99,14 +99,12 @@ async fn get_user_by_cf_sub(pool: &sqlx::PgPool, cf_sub: &str) -> Result<User, A
 }
 
 async fn upsert_user(pool: &sqlx::PgPool, cf_sub: &str, email: &str) -> Result<User, AppError> {
+    crate::db::ensure_user(pool, cf_sub, email).await?;
     sqlx::query_as::<_, User>(
-        r#"INSERT INTO users (cf_access_sub, email)
-           VALUES ($1, $2)
-           ON CONFLICT (cf_access_sub) DO UPDATE SET email = EXCLUDED.email, updated_at = now()
-           RETURNING id, cf_access_sub, email, name, created_at, updated_at"#,
+        r#"SELECT id, cf_access_sub, email, name, created_at, updated_at
+           FROM users WHERE cf_access_sub = $1"#,
     )
     .bind(cf_sub)
-    .bind(email)
     .fetch_one(pool)
     .await
     .map_err(Into::into)
@@ -179,15 +177,24 @@ pub async fn get_subscription(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Response, AppError> {
-    let row = sqlx::query_as::<_, (String, String)>(
-        "SELECT s.tier, s.status FROM subscriptions s JOIN users u ON s.user_id = u.id WHERE u.cf_access_sub = $1 ORDER BY s.updated_at DESC LIMIT 1",
+    let row = sqlx::query_as::<_, (String, String, Option<chrono::DateTime<chrono::Utc>>)>(
+        "SELECT s.tier, s.status, s.current_period_end
+         FROM subscriptions s JOIN users u ON s.user_id = u.id
+         WHERE u.cf_access_sub = $1
+         ORDER BY (s.status = 'active') DESC, s.updated_at DESC
+         LIMIT 1",
     )
     .bind(&auth.user_id)
     .fetch_optional(&state.pool)
     .await?;
 
-    let subscription =
-        row.map(|(tier, status)| serde_json::json!({ "tier": tier, "status": status }));
+    let subscription = row.map(|(tier, status, period_end)| {
+        serde_json::json!({
+            "tier": tier,
+            "status": status,
+            "currentPeriodEnd": period_end.map(|t| t.to_rfc3339()),
+        })
+    });
     Ok((
         StatusCode::OK,
         AxumJson(serde_json::json!({ "data": { "subscription": subscription } })),

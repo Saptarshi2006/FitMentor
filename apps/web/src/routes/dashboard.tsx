@@ -11,8 +11,10 @@ import { DailyHabits } from "@/components/dashboard/DailyHabits";
 import { CoachChat } from "@/components/dashboard/CoachChat";
 import { ProfileSummary } from "@/components/dashboard/ProfileSummary";
 import { fetchTodayLog } from "@/services/sync";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/dashboard")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "Dashboard — FitMentor" }] }),
   component: DashboardPage,
 });

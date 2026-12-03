@@ -13,8 +13,10 @@ import { COACH_SESSIONS_QUERY, COACH_SESSION_QUERY } from "@/lib/graphql/queries
 import { CREATE_COACH_SESSION_MUTATION, DELETE_COACH_SESSION_MUTATION, UPDATE_COACH_SESSION_TITLE_MUTATION } from "@/lib/graphql/mutations";
 import { askCoach, generateChatTitle } from "@/services/coach-functions";
 import { useServerFn } from "@tanstack/react-start";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/coach")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "AI Coach — FitMentor" }] }),
   component: Coach,
 });

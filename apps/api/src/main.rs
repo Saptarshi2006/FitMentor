@@ -51,12 +51,14 @@ async fn extract_auth_user(
                     .get("x-user-id")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
+                    .trim()
                     .to_string();
                 let email = headers
                     .get("x-user-email")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                     .to_string();
+                // Empty user id must not authenticate — fall through to JWT.
                 if !user_id.is_empty() {
                     let _ = sqlx::query(
                         "INSERT INTO users (cf_access_sub, email) VALUES ($1, $2)
@@ -66,8 +68,8 @@ async fn extract_auth_user(
                     .bind(&email)
                     .execute(&state.pool)
                     .await;
+                    return Some(auth::middleware::AuthUser { user_id, email });
                 }
-                return Some(auth::middleware::AuthUser { user_id, email });
             }
         }
     }

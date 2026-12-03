@@ -109,7 +109,7 @@ impl QueryRoot {
         let gql_ctx = ctx.data::<GqlContext>()?;
         let auth = gql_ctx.require_user()?;
         let pool = gql_ctx.pool_for_user();
-        let user = get_user_id(pool, &auth.user_id).await?;
+        let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
         let today = Utc::now().date_naive();
 
         let log = sqlx::query_as::<_, crate::models::daily_log::DailyLog>(
@@ -146,7 +146,7 @@ impl QueryRoot {
         let gql_ctx = ctx.data::<GqlContext>()?;
         let auth = gql_ctx.require_user()?;
         let pool = gql_ctx.pool_for_user();
-        let user = get_user_id(pool, &auth.user_id).await?;
+        let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
 
         let logs = sqlx::query_as::<_, crate::models::daily_log::DailyLog>(
             r#"SELECT id, user_id, date, water, sleep, steps, protein_g, workout_done, weight_kg,
@@ -184,7 +184,7 @@ impl QueryRoot {
         let gql_ctx = ctx.data::<GqlContext>()?;
         let auth = gql_ctx.require_user()?;
         let pool = gql_ctx.pool_for_user();
-        let user = get_user_id(pool, &auth.user_id).await?;
+        let user = get_user_id(pool, &auth.user_id, &auth.email).await?;
 
         #[derive(sqlx::FromRow)]
         struct DateRow {
@@ -342,7 +342,11 @@ impl QueryRoot {
 async fn get_user_id(
     pool: &sqlx::PgPool,
     cf_sub: &str,
+    email: &str,
 ) -> async_graphql::Result<crate::models::user::User> {
+    crate::db::ensure_user(pool, cf_sub, email)
+        .await
+        .map_err(|e| async_graphql::Error::new(e.to_string()))?;
     sqlx::query_as::<_, crate::models::user::User>(
         r#"SELECT id, cf_access_sub, email, name, created_at, updated_at
            FROM users WHERE cf_access_sub = $1"#,

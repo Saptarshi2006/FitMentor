@@ -26,6 +26,10 @@ fn tier_idx(tier: &str) -> &str {
 
 #[derive(Deserialize)]
 pub struct CheckRequest {
+    /// Legacy client-supplied tier — ignored. The authoritative tier is
+    /// resolved from the subscriptions table below so it cannot be spoofed.
+    #[serde(default)]
+    #[allow(dead_code)]
     tier: String,
 }
 
@@ -36,18 +40,38 @@ pub struct CheckResponse {
     used: u64,
 }
 
+async fn resolve_tier(state: &AppState, user_id: &str) -> String {
+    let tier: Option<String> = sqlx::query_scalar(
+        "SELECT s.tier FROM subscriptions s
+         JOIN users u ON s.user_id = u.id
+         WHERE u.cf_access_sub = $1 AND s.status = 'active'
+         ORDER BY s.updated_at DESC
+         LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    tier_idx(tier.as_deref().unwrap_or("free")).to_string()
+}
+
 pub async fn check_and_consume(
     State(state): State<AppState>,
     AuthUser { user_id, .. }: AuthUser,
-    Json(req): Json<CheckRequest>,
+    Json(_req): Json<CheckRequest>,
 ) -> Result<Json<CheckResponse>, AppError> {
+    if user_id.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+
     let mut conn = state
         .cache
         .get_conn()
         .ok_or(AppError::Internal(anyhow::anyhow!("Redis unavailable")))?;
 
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let tier = tier_idx(&req.tier);
+    let tier = resolve_tier(&state, &user_id).await;
 
     // Register as active user if first request today
     let seen_key = format!("quota:ai:seen:{user_id}:{today}");
@@ -99,7 +123,7 @@ pub async fn check_and_consume(
     let weighted = free as f64 * TIER_MULTIPLIER[0]
         + pro as f64 * TIER_MULTIPLIER[1]
         + premium as f64 * TIER_MULTIPLIER[2];
-    let multiplier = tier_mult(&req.tier);
+    let multiplier = tier_mult(&tier);
     let limit = if weighted > 0.0 {
         (TOTAL_POOL as f64 * multiplier / weighted).floor() as u64
     } else {

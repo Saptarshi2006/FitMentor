@@ -12,8 +12,11 @@ import type { MealPlan } from "@fitmentor/shared";
 import { getClient } from "@/lib/graphql/client";
 import { TODAY_AI_PLAN_QUERY } from "@/lib/graphql/queries";
 import { fetchTodayLog } from "@/services/sync";
+import { GeneratePlanCard } from "@/components/GeneratePlan";
+import { requireSession } from "@/utils/guard";
 
 export const Route = createFileRoute("/nutrition")({
+  beforeLoad: requireSession,
   head: () => ({ meta: [{ title: "Nutrition — FitMentor" }] }),
   component: Nutrition,
 });
@@ -55,24 +58,33 @@ function Nutrition() {
   const targets = profile ? calcTargets(profile) : null;
   const effectiveProtein = customProtein ?? targets?.protein ?? 0;
 
-  const loadAI = useCallback(async () => {
-    if (!profile || !targets) return;
-    setPlanAttempted(true);
-    setLoadingPlan(true);
-    try {
-      const client = getClient();
-      const data = await client.request<{ todayAiPlan: { plan: unknown } | null }>(
-        TODAY_AI_PLAN_QUERY,
-        { table: "meal_plans" },
-      );
-      const raw = data.todayAiPlan?.plan;
-      const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      if (arr.length > 0) setAiPlans(arr as MealPlan[]);
-    } catch (e) {
-      console.error("AI meal plan failed:", e);
-    }
-    setLoadingPlan(false);
-  }, [profile, targets]);
+  const loadAI = useCallback(
+    async (opts?: { silent?: boolean }): Promise<boolean> => {
+      if (!profile || !targets) return false;
+      setPlanAttempted(true);
+      if (!opts?.silent) setLoadingPlan(true);
+      try {
+        const client = getClient();
+        const data = await client.request<{ todayAiPlan: { plan: unknown } | null }>(
+          TODAY_AI_PLAN_QUERY,
+          { table: "meal_plans" },
+        );
+        const raw = data.todayAiPlan?.plan;
+        const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
+        if (arr.length > 0) {
+          setAiPlans(arr as MealPlan[]);
+          return true;
+        }
+        return false;
+      } catch (e) {
+        console.error("AI meal plan failed:", e);
+        return false;
+      } finally {
+        if (!opts?.silent) setLoadingPlan(false);
+      }
+    },
+    [profile, targets],
+  );
 
   useEffect(() => {
     if (profile && targets && !planAttempted && !loadingPlan) loadAI();
@@ -214,12 +226,17 @@ function Nutrition() {
               ))}
             </div>
           )}
-          {!loadingPlan && plans.length === 0 && (
+          {!loadingPlan && plans.length === 0 && !planAttempted && (
             <p className="py-8 text-center text-sm text-muted-foreground">
-              {planAttempted
-                ? "Failed to generate your meal plan."
-                : "Set up your profile to get a meal plan."}
+              Set up your profile to get a meal plan.
             </p>
+          )}
+          {!loadingPlan && plans.length === 0 && planAttempted && (
+            <GeneratePlanCard
+              title="No meal plan yet"
+              description="Affordable Indian meals matched to your goal, diet and daily budget."
+              onRefresh={() => loadAI({ silent: true })}
+            />
           )}
           {plans.map((plan) => {
             const totals = plan.meals.reduce(
