@@ -4,10 +4,14 @@
 # Copy this file to docker-compose.prod.yml and fill in the real values.
 # docker-compose.prod.yml is gitignored and must never be committed.
 #
-# Usage:
+# Usage (see deploy/ec2-deploy.sh for the automated path):
 #   1. cp docker-compose.prod.yml.example docker-compose.prod.yml
-#   2. Fill in all ${VAR} values in the .env file
+#   2. cp deploy/env.prod .env   (generated secrets; never commit)
 #   3. docker compose -f docker-compose.prod.yml up -d --build
+#   4. Health: https://40-192-40-60.sslip.io/v1/health
+#
+# Public exposure is ONLY via Caddy (:80/:443). API/WS/planner ports are
+# bound to 127.0.0.1 for ops debugging; services talk over the compose network.
 # =============================================================================
 
 services:
@@ -16,7 +20,7 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379}
@@ -47,7 +51,7 @@ services:
       context: apps/ws
       dockerfile: Dockerfile
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       REDIS_URL: redis://redis:6379
       SUPERMEMORY_API_KEY: ${SUPERMEMORY_API_KEY:-}
@@ -65,7 +69,7 @@ services:
       context: .
       dockerfile: microservices/daily-planner/Dockerfile
     ports:
-      - "8002:8002"
+      - "127.0.0.1:8002:8002"
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
       REDIS_URL: redis://redis:6379
@@ -97,5 +101,22 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
 
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on:
+      - api
+      - ws
+
 volumes:
   pgdata:
+  caddy_data:
+  caddy_config:

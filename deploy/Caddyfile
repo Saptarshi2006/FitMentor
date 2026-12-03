@@ -1,0 +1,26 @@
+# FitMentor production reverse proxy (Caddy)
+# Single host: TLS via Let's Encrypt for the sslip.io address.
+# Path routing: community/ingest → Gleam WS, everything else → Rust API.
+
+40-192-40-60.sslip.io {
+	# Gleam WS service (community GraphQL + ingest)
+	handle /v1/community/* {
+		reverse_proxy ws:8080
+	}
+	handle /v1/ingest/* {
+		reverse_proxy ws:8080
+	}
+
+	# Rust Axum API (REST + /graphql + Polar webhooks + health)
+	handle {
+		reverse_proxy api:3000
+	}
+
+	# Security headers (non-sensitive; app sets its own where needed)
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}

@@ -64,3 +64,6 @@ _bmad-output/
 
 # Redis
 dump.rdb
+
+# EC2 deploy secrets (generated)
+deploy/env.prod
