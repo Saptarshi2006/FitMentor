@@ -31,19 +31,12 @@ pub async fn publish_coach_log(conn: &mut ConnectionManager, event: &serde_json:
 pub struct CoachLogEvent {
     pub user_id: String,
     pub container_tag: String,
-    pub user_message: String,
     pub reply: String,
-    pub tier: String,
     pub messages: serde_json::Value,
     pub session_id: Option<String>,
 }
 
-pub async fn consume_coach_logs(
-    pool: &sqlx::PgPool,
-    conn: &mut ConnectionManager,
-    ingest_url: String,
-    api_shared_secret: String,
-) {
+pub async fn consume_coach_logs(pool: &sqlx::PgPool, conn: &mut ConnectionManager) {
     loop {
         let result: Option<Vec<Vec<String>>> = redis::cmd("XREADGROUP")
             .arg("GROUP")
@@ -66,7 +59,7 @@ pub async fn consume_coach_logs(
                 for entry in entries_str.chunks(3) {
                     if let Some(payload) = entry.get(1) {
                         if let Ok(event) = serde_json::from_str::<CoachLogEvent>(payload) {
-                            process_coach_log(pool, &event, &ingest_url, &api_shared_secret).await;
+                            process_coach_log(pool, &event).await;
                             if let Some(id) = entry.first() {
                                 let _: Option<()> = redis::cmd("XACK")
                                     .arg(COACH_LOGS_STREAM)
@@ -84,12 +77,7 @@ pub async fn consume_coach_logs(
     }
 }
 
-async fn process_coach_log(
-    pool: &sqlx::PgPool,
-    event: &CoachLogEvent,
-    ingest_url: &str,
-    api_shared_secret: &str,
-) {
+async fn process_coach_log(pool: &sqlx::PgPool, event: &CoachLogEvent) {
     let messages = &event.messages;
     let _ = sqlx::query(
         "INSERT INTO coach_logs (user_id, container_tag)
@@ -119,22 +107,4 @@ async fn process_coach_log(
             .await;
         }
     }
-
-    let iu = ingest_url.to_string();
-    let content = format!("User: {}\nCoach: {}", event.user_message, event.reply);
-    let ct = event.container_tag.clone();
-    let t = event.tier.clone();
-    let api_shared_secret = api_shared_secret.to_string();
-    tokio::spawn(async move {
-        let _ = reqwest::Client::new()
-            .post(format!("{}/v1/ingest", iu))
-            .header("x-api-key", api_shared_secret)
-            .json(&serde_json::json!({
-                "container_tag": ct,
-                "content": content,
-                "tier": t,
-            }))
-            .send()
-            .await;
-    });
 }

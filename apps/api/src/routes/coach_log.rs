@@ -85,12 +85,14 @@ pub async fn log(
     }
 
     let ingest_url = std::env::var("INGEST_URL").unwrap_or_else(|_| "http://ws:8080".into());
+    let api_key = std::env::var("API_SHARED_SECRET").unwrap_or_default();
     let content = format!("User: {}\nCoach: {}", req.user_message, req.reply);
     let container_tag = req.container_tag.clone();
     let tier2 = tier.clone();
     tokio::spawn(async move {
         let _ = reqwest::Client::new()
             .post(format!("{}/v1/ingest", ingest_url))
+            .header("x-api-key", api_key)
             .json(&serde_json::json!({
                 "container_tag": container_tag,
                 "content": content,

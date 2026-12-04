@@ -223,16 +223,8 @@ async fn main() {
     if let Some(mut conn) = cache.get_conn() {
         services::streams::ensure_coach_group(&mut conn).await;
         let pool_clone = pool.clone();
-        let ingest_url = std::env::var("INGEST_URL").unwrap_or_else(|_| "http://ws:8080".into());
-        let api_shared_secret = config.api_shared_secret.clone();
         tokio::spawn(async move {
-            services::streams::consume_coach_logs(
-                &pool_clone,
-                &mut conn,
-                ingest_url,
-                api_shared_secret,
-            )
-            .await;
+            services::streams::consume_coach_logs(&pool_clone, &mut conn).await;
         });
     }
 
