@@ -80,7 +80,7 @@ pub async fn log(
     });
 
     // Publish to Redis Streams for other services to consume
-    if let Some(mut conn) = state.cache.get_conn() {
+    if let Some(mut conn) = state.cache.get_conn().await {
         crate::services::streams::publish_coach_log(&mut conn, &event).await;
     }
 

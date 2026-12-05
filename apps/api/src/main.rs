@@ -220,7 +220,7 @@ async fn main() {
     ));
 
     // Ensure Redis Streams consumer group exists
-    if let Some(mut conn) = cache.get_conn() {
+    if let Some(mut conn) = cache.get_conn().await {
         services::streams::ensure_coach_group(&mut conn).await;
         let pool_clone = pool.clone();
         tokio::spawn(async move {

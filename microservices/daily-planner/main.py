@@ -57,7 +57,12 @@ def connect_redis():
     global r
     url = os.environ.get("REDIS_URL", "redis://redis:6379")
     try:
-        r = redis_lib.Redis.from_url(url, decode_responses=True)
+        r = redis_lib.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+        )
         r.ping()
         logger.info("Connected to Redis for quota tracking")
     except Exception as e:
@@ -89,6 +94,9 @@ def get_user_tier(cf_sub: str) -> str:
     return "free"
 
 def check_quota(cf_sub: str) -> bool:
+    if r is None:
+        # Redis may have been down at boot; retry so quota self-heals.
+        connect_redis()
     if r is None:
         return True
     today = date.today().isoformat()

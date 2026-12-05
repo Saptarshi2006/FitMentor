@@ -68,6 +68,7 @@ pub async fn check_and_consume(
     let mut conn = state
         .cache
         .get_conn()
+        .await
         .ok_or(AppError::Internal(anyhow::anyhow!("Redis unavailable")))?;
 
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
